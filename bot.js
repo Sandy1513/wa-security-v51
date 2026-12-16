@@ -2,10 +2,11 @@
 const fs = require('fs');
 const path = require('path');
 const pino = require('pino');
-const youtubeSearch = require('youtube-search-api');
+const youtubeSearchApi = require('youtube-search-api');
 const { translate: h56Translate } = require('h56-translator');
 const { DEFAULTS, SCHEMA, GROUP_KEYS, FEATURE_KEYS, LANGS, validatePatch } = require('./lib/schema');
 const { createConsole } = require('./lib/console');
+const jellyfin = require('./lib/jellyfin.cjs');
 
 const DATA = process.env.WA_DATA_DIR || path.join(__dirname, 'data');
 fs.mkdirSync(DATA, { recursive: true });
@@ -54,6 +55,8 @@ let wantRun = false;
 let retry = null;
 let attempts = 0;
 const windows = new Map();
+const musicQueues = new Map();
+const musicSearches = new Map();
 const jidUser = (j) => String(j || '').split('@')[0].split(':')[0];
 const cfg = (j) => ({ ...DEFAULTS, ...db.features, ...(db.groups[j] || {}) });
 const unwrap = (m) => {
@@ -367,24 +370,26 @@ async function translateCommand(s, m, j, t) {
   return say(`🌐 Terjemahan (${lang})\n${translated}`);
 }
 
-// ------------------------------------------------------------------ music search (metadata only)
+// ------------------------------------------------------------------ music search + Jellyfin queue
 const musicCool = new Map();
-let musicSearch = (query) => youtubeSearch.GetListByKeyword(query.replace(/[&?#]/g, ' '), false, 5, [{ type: 'video' }]);
+let musicSearch = (query) => jellyfin.searchAudio(query);
+let downloadMusic = (id, options) => jellyfin.downloadAudio(id, options);
+let youtubeSearchFn = (query) => youtubeSearchApi.GetListByKeyword(query.replace(/[&?#]/g, ' '), false, 5, [{ type: 'video' }]);
 function cleanMusicText(value, maxLength) {
   return String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLength);
 }
-async function musicCommand(s, m, j, t) {
+async function youtubeSearchCommand(s, m, j, t) {
   const prefix = cfg(j).prefix || DEFAULTS.prefix;
   const say = (text) => s.sendMessage(j, { text }, { quoted: m });
   const query = t.trim().split(/\s+/).slice(1).join(' ');
-  if (!query) return say(`Gunakan: ${prefix}ytsearch kata kunci (alias: ${prefix}music). Hasil berisi tautan YouTube; bot tidak mengunduh audio.`);
+  if (!query) return say(`Gunakan: ${prefix}ytsearch kata kunci. Hasil berisi tautan YouTube; bot tidak mengunduh audio.`);
   if (query.length > 100) return say('Kata kunci terlalu panjang (maksimum 100 karakter).');
   const who = j + '|' + jidUser(m.key.participant || j);
   if (Date.now() - (musicCool.get(who) || 0) < 3000) return;
   musicCool.set(who, Date.now());
   if (musicCool.size > 1000) musicCool.delete(musicCool.keys().next().value);
 
-  const result = await musicSearch(query);
+  const result = await youtubeSearchFn(query);
   if (!Array.isArray(result?.items)) throw Error('Layanan pencarian mengembalikan respons tidak valid.');
   const videos = result.items.filter((video) => video?.type === 'video' && typeof video.id === 'string' && /^[A-Za-z0-9_-]{11}$/.test(video.id) && cleanMusicText(video.title, 120)).slice(0, 5);
   if (!videos.length) return say(`Tidak ada hasil untuk "${cleanMusicText(query, 100)}".`);
@@ -398,10 +403,145 @@ async function musicCommand(s, m, j, t) {
   return say(`🎵 Hasil pencarian: ${cleanMusicText(query, 100)}\n\n${lines.join('\n\n')}`);
 }
 
+function musicSearchKey(j, sender) {
+  return `${j}|${jidUser(sender)}`;
+}
+async function jellyfinMusicCommand(s, m, j, t) {
+  const prefix = cfg(j).prefix || DEFAULTS.prefix;
+  const say = (text) => s.sendMessage(j, { text }, { quoted: m });
+  const query = t.trim().split(/\s+/).slice(1).join(' ');
+  if (!query) return say(`Gunakan ${prefix}music judul lagu untuk mencari audio di Jellyfin.`);
+  if (query.length > 100) return say('Kata kunci terlalu panjang (maksimum 100 karakter).');
+  const who = musicSearchKey(j, m.key.participant || j);
+  if (Date.now() - (musicCool.get(who) || 0) < 3000) return;
+  musicCool.set(who, Date.now());
+  if (musicCool.size > 1000) musicCool.delete(musicCool.keys().next().value);
+
+  const tracks = await musicSearch(query);
+  if (!Array.isArray(tracks)) throw Error('Pencarian Jellyfin mengembalikan respons tidak valid.');
+  const safeTracks = tracks.slice(0, 5).filter((track) =>
+    track && typeof track.id === 'string' && /^[a-zA-Z0-9-]{1,128}$/.test(track.id) &&
+    cleanMusicText(track.title, 120),
+  );
+  if (!safeTracks.length) return say(`Tidak ada audio untuk "${cleanMusicText(query, 100)}" di Jellyfin.`);
+  musicSearches.set(who, { tracks: safeTracks, expires: Date.now() + 5 * 60 * 1000 });
+  if (musicSearches.size > 500) musicSearches.delete(musicSearches.keys().next().value);
+  const lines = safeTracks.map((track, i) => {
+    const title = cleanMusicText(track.title, 120);
+    const artist = cleanMusicText(track.artist, 80);
+    const album = cleanMusicText(track.album, 80);
+    const duration = cleanMusicText(track.duration, 15);
+    return `${i + 1}. ${title}${artist ? ` — ${artist}` : ''}${duration ? ` (${duration})` : ''}${album ? `\n   Album: ${album}` : ''}`;
+  });
+  return say(`🎵 Hasil Jellyfin: ${cleanMusicText(query, 100)}\n\n${lines.join('\n\n')}\n\nPilih dengan ${prefix}play <nomor>. Hasil berlaku 5 menit.`);
+}
+
+function musicTrackLabel(track) {
+  return `${cleanMusicText(track.title, 120)}${track.artist ? ` — ${cleanMusicText(track.artist, 80)}` : ''}`;
+}
+
+async function processMusicQueue(s, j, queue) {
+  if (queue.processing) return;
+  queue.processing = true;
+  try {
+    while (!queue.stopping && s === sock && queue.items.length) {
+      const item = queue.items.shift();
+      queue.current = item;
+      queue.controller = new AbortController();
+      queue.skipRequested = false;
+      try {
+        trace('music', `Mengambil audio Jellyfin: ${musicTrackLabel(item.track)}`);
+        const audio = await downloadMusic(item.track.id, { signal: queue.controller.signal });
+        if (queue.stopping || queue.skipRequested || s !== sock) continue;
+        await s.sendMessage(j, { text: `🎵 Memutar: ${musicTrackLabel(item.track)}` });
+        if (queue.stopping || queue.skipRequested || s !== sock) continue;
+        queue.sending = true;
+        await s.sendMessage(j, { audio, mimetype: 'audio/mpeg', ptt: false });
+        log(`Audio dikirim di ${gname(j)}: ${musicTrackLabel(item.track)}`, 'music');
+      } catch (error) {
+        if (!queue.stopping && !queue.skipRequested && error.name !== 'AbortError') {
+          log(`Gagal memutar audio Jellyfin: ${error.message}`, 'music', 'error');
+          await s.sendMessage(j, { text: `Gagal mengirim ${musicTrackLabel(item.track)}: ${error.message}` });
+        }
+      } finally {
+        queue.current = null;
+        queue.controller = null;
+        queue.sending = false;
+        queue.skipRequested = false;
+      }
+    }
+  } finally {
+    queue.processing = false;
+    if (musicQueues.get(j) === queue) {
+      if (s !== sock) {
+        queue.items.length = 0;
+        musicQueues.delete(j);
+      } else if (queue.stopping || (!queue.items.length && !queue.current)) musicQueues.delete(j);
+      else if (queue.items.length) processMusicQueue(s, j, queue).catch((error) => log(`Antrean musik gagal: ${error.message}`, 'music', 'error'));
+    }
+  }
+}
+
+async function musicControlCommand(s, m, j, cmd, args) {
+  const say = (text) => s.sendMessage(j, { text }, { quoted: m });
+  const queue = musicQueues.get(j);
+  if (cmd === 'play') {
+    const index = Number(args[0]);
+    if (!Number.isInteger(index) || index < 1 || index > 5) return say(`Gunakan ${cfg(j).prefix}play <nomor hasil pencarian>.`);
+    const key = musicSearchKey(j, m.key.participant || j);
+    const found = musicSearches.get(key);
+    if (!found || found.expires < Date.now()) {
+      musicSearches.delete(key);
+      return say(`Hasil pencarian sudah kedaluwarsa. Cari lagi dengan ${cfg(j).prefix}music <judul>.`);
+    }
+    const track = found.tracks[index - 1];
+    if (!track) return say('Nomor tersebut tidak ada pada hasil pencarian terakhir.');
+    if (queue?.stopping) return say('Antrean sedang dihentikan. Coba tambahkan lagu lagi sebentar.');
+    const currentQueue = queue || { items: [], current: null, processing: false, stopping: false, controller: null, sending: false, skipRequested: false };
+    if (currentQueue.items.length >= 10) return say('Antrean penuh (maksimum 10 lagu menunggu).');
+    currentQueue.items.push({
+      track,
+      requester: jidUser(m.key.participant || j),
+      requestedBy: cleanMusicText(m.pushName || jidUser(m.key.participant || j), 60),
+    });
+    musicQueues.set(j, currentQueue);
+    const position = currentQueue.items.length + (currentQueue.current ? 1 : 0);
+    await say(`Ditambahkan ke antrean (#${position}): ${musicTrackLabel(track)}.`);
+    processMusicQueue(s, j, currentQueue).catch((error) => log(`Antrean musik gagal: ${error.message}`, 'music', 'error'));
+    return;
+  }
+  if (cmd === 'queue') {
+    if (!queue || (!queue.current && !queue.items.length)) return say('Antrean musik kosong.');
+    const now = queue.current ? `▶️ Sedang dikirim: ${musicTrackLabel(queue.current.track)}` : '⏸ Tidak ada audio yang sedang dikirim.';
+    const upcoming = queue.items.map((item, index) => `${index + 1}. ${musicTrackLabel(item.track)} — ${item.requestedBy}`);
+    return say(`🎶 Antrean musik\n\n${now}${upcoming.length ? `\n${upcoming.join('\n')}` : '\nTidak ada lagu berikutnya.'}`);
+  }
+  if (cmd === 'skip') {
+    if (!queue || (!queue.current && !queue.items.length)) return say('Tidak ada lagu yang bisa dilewati.');
+    if (queue.current && queue.sending) {
+      return say('Audio sudah mulai dikirim dan tidak bisa ditarik. Gunakan .skip lagi setelahnya untuk melewati lagu berikutnya.');
+    }
+    if (queue.current) {
+      queue.skipRequested = true;
+      queue.controller?.abort();
+    } else queue.items.shift();
+    return say('Melewati lagu dan melanjutkan antrean.');
+  }
+  if (cmd === 'stop') {
+    if (!queue) return say('Antrean musik sudah kosong.');
+    queue.stopping = true;
+    queue.items.length = 0;
+    queue.controller?.abort();
+    if (!queue.sending) musicQueues.delete(j);
+    return say(queue.sending ? 'Antrean dihentikan setelah audio yang sedang dikirim selesai.' : 'Antrean musik dihentikan.');
+  }
+}
+
 // ------------------------------------------------------------------ perintah
 const MENU_USAGE = {
   ping: '.ping', runtime: '.runtime', groupinfo: '.groupinfo', listadmin: '.listadmin',
-  tr: '.tr id teks', ytsearch: '.ytsearch kata kunci', s: '.s (foto/video)', ss: '.ss (sound sticker)', toimg: '.toimg (balas stiker)', brat: '.brat <teks>',
+  tr: '.tr id teks', ytsearch: '.ytsearch kata kunci', music: '.music <judul>', play: '.play <nomor>', queue: '.queue', skip: '.skip', stop: '.stop',
+  s: '.s (foto/video)', ss: '.ss (sound sticker)', toimg: '.toimg (balas stiker)', brat: '.brat <teks>',
   link: '.link', warn: '.warn @user', warnings: '.warnings @user', unwarn: '.unwarn @user', kick: '.kick @user',
   promote: '.promote @user', demote: '.demote @user', open: '.open', close: '.close',
   tagall: '.tagall', hidetag: '.hidetag', lockdown: '.lockdown', unlockdown: '.unlockdown', setrule: '.setrule antiLink on/off',
@@ -411,9 +551,9 @@ function menuText(commands, role, prefix) {
   return `╭━━━〔 🛡️ WA SECURITY · ${role.toUpperCase()} 〕━━━╮\n┃  ${prefix}menu\n${lines.length ? lines.join('\n') : '┃  Belum ada command dipilih di dashboard.'}\n╰━━━━━━━━━━━━━━━━━━━━━━╯`;
 }
 const ADMIN_CMDS = ['link', 'warn', 'unwarn', 'warnings', 'kick', 'promote', 'demote', 'open', 'close', 'tagall', 'hidetag', 'lockdown', 'unlockdown', 'setrule'];
-const PRIVATE_OK = ['ping', 'menu', 'tr', 'translate', 'ytsearch', 'music', 's', 'sticker', 'stiker', 'ss', 'stickersound', 'soundsticker', 'toimg', 'brat'];
+const PRIVATE_OK = ['ping', 'menu', 'tr', 'translate', 'ytsearch', 'music', 'play', 'queue', 'skip', 'stop', 's', 'sticker', 'stiker', 'ss', 'stickersound', 'soundsticker', 'toimg', 'brat'];
 const COMMANDS = new Set([...ADMIN_CMDS, ...PRIVATE_OK, 'runtime', 'groupinfo', 'listadmin']);
-const COMMAND_ALIASES = { translate: 'tr', music: 'ytsearch', sticker: 's', stiker: 's', stickersound: 'ss', soundsticker: 'ss' };
+const COMMAND_ALIASES = { translate: 'tr', sticker: 's', stiker: 's', stickersound: 'ss', soundsticker: 'ss' };
 
 async function handle(s, m) {
   const j = m.key.remoteJid;
@@ -454,8 +594,15 @@ async function handle(s, m) {
         log('Translate gagal: ' + e.message, 'tr', 'error');
         return reply('Translate gagal: ' + e.message);
       }
-    case 'ytsearch': case 'music':
-      try { return await musicCommand(s, m, j, t); } catch (e) {
+    case 'music':
+      try { return await jellyfinMusicCommand(s, m, j, t); } catch (e) {
+        log('Pencarian Jellyfin gagal: ' + e.message, 'music', 'error');
+        return reply('Pencarian musik gagal: ' + e.message);
+      }
+    case 'play': case 'queue': case 'skip': case 'stop':
+      return musicControlCommand(s, m, j, cmd, args);
+    case 'ytsearch':
+      try { return await youtubeSearchCommand(s, m, j, t); } catch (e) {
         log('Music search gagal: ' + e.message, 'music', 'error');
         return reply('Pencarian musik gagal: ' + e.message);
       }
@@ -667,6 +814,9 @@ module.exports = {
     rememberPairingNumber,
     setTranslator: (fn) => { translateWithH56 = fn; },
     setMusicSearch: (fn) => { musicSearch = fn; },
+    setYoutubeSearch: (fn) => { youtubeSearchFn = fn; },
+    setMusicDownload: (fn) => { downloadMusic = fn; },
+    musicQueues,
     get db() { return db; },
     setSock: (x) => { sock = x; },
     clearMd: () => mdCache.clear(),

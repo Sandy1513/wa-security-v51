@@ -347,6 +347,8 @@ const GROUP_TOGGLES = ['enabled', 'lockdown', 'antiSpam', 'antiFlood', 'antiLink
 const MEMBER_MENU_OPTIONS = [
   ['ping', '.ping — Cek koneksi'], ['runtime', '.runtime — Waktu aktif'], ['groupinfo', '.groupinfo — Info grup'],
   ['listadmin', '.listadmin — Daftar admin'], ['tr', '.tr — Terjemahkan teks'], ['ytsearch', '.ytsearch — Cari video YouTube'],
+  ['music', '.music — Cari musik Jellyfin'], ['play', '.play — Tambah hasil ke antrean'], ['queue', '.queue — Lihat antrean musik'],
+  ['skip', '.skip — Lewati lagu'], ['stop', '.stop — Hentikan antrean'],
   ['s', '.s — Buat stiker'], ['ss', '.ss — Sound sticker'], ['toimg', '.toimg — Ubah stiker ke gambar'], ['brat', '.brat <teks> — Stiker teks'],
 ];
 const ADMIN_MENU_OPTIONS = [

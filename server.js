@@ -1,7 +1,10 @@
 'use strict';
+const fs = require('fs');
 const express = require('express');
 const path = require('path');
 const crypto = require('crypto');
+const envFile = path.join(__dirname, '.env');
+if (typeof process.loadEnvFile === 'function' && fs.existsSync(envFile)) process.loadEnvFile(envFile);
 const bot = require('./bot');
 const customFonts = require('./lib/custom-fonts.cjs');
 const { TEXT_STICKER_FONTS } = require('./lib/schema');

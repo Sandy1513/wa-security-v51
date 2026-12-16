@@ -283,38 +283,79 @@ assert.equal(targetLangUsed, 'id', 'tanpa kode bahasa menggunakan target default
 globalThis.fetch = realFetch;
 ok('translate: H56, fallback autodetect, retry, cache, cooldown, alias');
 
-// ---- pencarian musik: hasil YouTube saja, tersedia di chat pribadi
+// ---- Jellyfin music: cari, antrekan grup, kirim audio asli WhatsApp
 const musicSock = mkSock();
-const musicDM = (number, text) => ({ key: { remoteJid: `${number}@s.whatsapp.net`, id: 'music-' + number }, message: { conversation: text } });
+const musicMember = (text) => msg(MEMBER, text);
 const musicQueries = [];
+let resolveMusicDownload;
 T.setSock(musicSock);
+T.clearMd();
+T.windows.clear();
+T.musicQueues.clear();
 T.setMusicSearch(async (query) => {
   musicQueries.push(query);
-  return { items: [
-    { type: 'video', id: 'invalid', title: 'Harus dilewati' },
-    { type: 'video', id: 'dQw4w9WgXcQ', title: 'Song', length: '3:33', channelTitle: 'Artist' },
-  ] };
+  return [{ id: 'track-1', title: 'Song', artist: 'Artist', album: 'Album', duration: '3:33' }];
 });
-await T.handle(musicSock, musicDM('6283330000001', '.music Artist Song'));
+T.setMusicDownload(() => new Promise((resolve) => { resolveMusicDownload = resolve; }));
+await T.handle(musicSock, musicMember('.music Artist Song'));
 assert.deepEqual(musicQueries, ['Artist Song']);
 assert.match(musicSock.calls.at(-1).text, /Song — Artist \(3:33\)/);
-assert.match(musicSock.calls.at(-1).text, /https:\/\/www\.youtube\.com\/watch\?v=dQw4w9WgXcQ/);
-assert.ok(!('audio' in musicSock.calls.at(-1)), 'hanya mengirim metadata/tautan');
-const musicCalls = musicSock.calls.length;
-await T.handle(musicSock, musicDM('6283330000001', '.music lagu lain'));
+assert.match(musicSock.calls.at(-1).text, /\.play <nomor>/);
+await T.handle(musicSock, musicMember('.play 1'));
+await T.handle(musicSock, musicMember('.queue'));
+assert.match(musicSock.calls.at(-1).text, /Sedang dikirim: Song — Artist/);
+resolveMusicDownload(Buffer.from('audio bytes'));
+const musicDeadline = Date.now() + 2000;
+while (!musicSock.calls.some((call) => call.audio) && Date.now() < musicDeadline) await new Promise((resolve) => setTimeout(resolve, 10));
+assert.ok(musicSock.calls.some((call) => call.audio && call.mimetype === 'audio/mpeg' && call.ptt === false), 'audio dikirim sebagai pesan audio WhatsApp');
+assert.equal(T.musicQueues.has(J), false, 'antrean kosong dibersihkan sesudah audio terkirim');
+await T.handle(musicSock, musicMember('.music lagu lain'));
 assert.equal(musicQueries.length, 1, 'cooldown membatasi kueri berulang dari pengguna yang sama');
-assert.equal(musicSock.calls.length, musicCalls, 'cooldown tidak mengirim pesan duplikat');
-await T.handle(musicSock, musicDM('6283330000002', '.music ' + 'x'.repeat(101)));
+await T.handle(musicSock, musicMember('.music ' + 'x'.repeat(101)));
 assert.match(musicSock.calls.at(-1).text, /maksimum 100 karakter/);
-assert.equal(musicQueries.length, 1, 'query terlalu panjang tidak dikirim ke layanan pencarian');
+assert.equal(musicQueries.length, 1, 'query terlalu panjang tidak dikirim ke Jellyfin');
+T.setYoutubeSearch(async (query) => {
+  assert.equal(query, 'Miles Davis');
+  return { items: [{ type: 'video', id: 'dQw4w9WgXcQ', title: 'Song', length: '3:33', channelTitle: 'Artist' }] };
+});
+const musicDM = (number, text) => ({ key: { remoteJid: `${number}@s.whatsapp.net`, id: 'music-' + number }, message: { conversation: text } });
 await T.handle(musicSock, musicDM('6283330000004', '.ytsearch Miles Davis'));
-assert.deepEqual(musicQueries, ['Artist Song', 'Miles Davis'], 'alias ytsearch memakai pencarian yang sama');
 assert.match(musicSock.calls.at(-1).text, /https:\/\/www\.youtube\.com\/watch\?v=dQw4w9WgXcQ/);
-T.setMusicSearch(async () => { throw Error('layanan offline'); });
+T.setMusicSearch(async () => { throw Error('Jellyfin offline'); });
 await T.handle(musicSock, musicDM('6283330000003', '.music song'));
-assert.match(musicSock.calls.at(-1).text, /Pencarian musik gagal: layanan offline/);
-assert.ok(musicSock.calls.length > musicCalls);
-ok('music: pencarian privat, hasil tervalidasi, batas query, dan error tampil jelas');
+assert.match(musicSock.calls.at(-1).text, /Pencarian musik gagal: Jellyfin offline/);
+ok('music: Jellyfin search, queue per grup, kontrol antrean, dan pesan audio WhatsApp');
+
+// ---- Jellyfin API: URL, API key header, hasil audio dan batas ukuran
+const { createJellyfin, MAX_AUDIO_BYTES } = require('../lib/jellyfin.cjs');
+const jellyfinCalls = [];
+const jf = createJellyfin({
+  env: { JELLYFIN_URL: 'https://media.example.test/jellyfin', JELLYFIN_API_KEY: 'test-secret' },
+  fetchImpl: async (url, options) => {
+    jellyfinCalls.push({ url: new URL(url), options });
+    if (new URL(url).pathname.endsWith('/Items')) return Response.json({ Items: [
+      { Id: 'audio-1', Name: 'Track', MediaType: 'Audio', Artists: ['Artist'], Album: 'Album', RunTimeTicks: 2130000000 },
+      { Id: 'not-audio', Name: 'Video', MediaType: 'Video' },
+      { Id: 'bad/id', Name: 'Invalid ID', MediaType: 'Audio' },
+    ] });
+    return new Response(Buffer.from('mp3 bytes'), { headers: { 'Content-Type': 'audio/mpeg' } });
+  },
+});
+const jfResults = await jf.searchAudio('hello & world');
+assert.deepEqual(jfResults, [{ id: 'audio-1', title: 'Track', artist: 'Artist', album: 'Album', duration: '3:33' }]);
+assert.equal(jellyfinCalls[0].url.searchParams.get('SearchTerm'), 'hello & world');
+assert.equal(jellyfinCalls[0].options.headers['X-Emby-Token'], 'test-secret');
+assert.match(jellyfinCalls[0].url.pathname, /\/jellyfin\/Items$/);
+assert.deepEqual(await jf.downloadAudio('audio-1'), Buffer.from('mp3 bytes'));
+assert.match(jellyfinCalls[1].url.pathname, /\/jellyfin\/Audio\/audio-1\/stream\.mp3$/);
+assert.equal(jellyfinCalls[1].url.searchParams.get('AudioCodec'), 'mp3');
+await assert.rejects(createJellyfin({ env: { JELLYFIN_URL: 'file:///tmp', JELLYFIN_API_KEY: 'x' } }).searchAudio('x'), /URL HTTP\(S\)/);
+const tooLarge = createJellyfin({
+  env: { JELLYFIN_URL: 'https://media.example.test', JELLYFIN_API_KEY: 'x' },
+  fetchImpl: async () => new Response(Buffer.from('x'), { headers: { 'Content-Length': String(MAX_AUDIO_BYTES + 1) } }),
+});
+await assert.rejects(tooLarge.downloadAudio('audio-1'), /melebihi batas 50 MB/);
+ok('Jellyfin: endpoint path-prefix, token header, format audio, validasi dan batas ukuran');
 
 // ---- semaphore ffmpeg: tidak pernah dua sekaligus (review #3)
 const { withTmp } = await import('../sticker/media.mjs');

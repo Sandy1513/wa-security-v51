@@ -100,7 +100,25 @@ Layanan utama menggunakan client `h56-translator`. Jika gagal, bot mencoba URL c
 
 ### Pencarian YouTube
 
-Gunakan `.ytsearch <kata kunci>` atau alias `.music <kata kunci>`. Contoh: `.ytsearch Daft Punk Get Lucky`. Bot membalas maksimal lima hasil video dengan judul, kanal, durasi, dan tautan. Tersedia di grup maupun chat pribadi; tidak memerlukan API key, dan bot **tidak** mengunduh atau mengirim audio.
+Gunakan `.ytsearch <kata kunci>` untuk maksimal lima hasil video dengan judul, kanal, durasi, dan tautan. Bot **tidak** mengunduh atau mengirim audio dari YouTube.
+
+### Musik Jellyfin di WhatsApp
+
+Bot dapat mencari musik di pustaka Jellyfin dan mengirim audio sebagai pesan WhatsApp biasa. Atur `JELLYFIN_URL` dan `JELLYFIN_API_KEY` di environment bot; gunakan API key Jellyfin dengan akses baca saja dan hanya pustaka audio yang boleh Anda distribusikan. API key tidak disimpan di database atau backup.
+
+Pada hosting web, masukkan keduanya lewat menu **Environment Variables** pada layanan/aplikasi, bukan dengan mengunggah `.env`, lalu simpan dan restart/redeploy aplikasi. URL Jellyfin harus bisa dijangkau dari proses bot. Alamat privat seperti `192.168.x.x` hanya dapat diakses dari jaringan yang sama; untuk bot di hosting luar rumah, hubungkan melalui VPN privat atau endpoint HTTPS yang diamankan.
+
+Di grup atau chat pribadi:
+
+| Command | Penggunaan |
+|---|---|
+| `.music <judul>` | Cari lagu di Jellyfin; hasil ditampilkan sebagai teks native WhatsApp. |
+| `.play <nomor>` | Masukkan hasil dari pencarian terakhir ke antrean dan kirim audio. |
+| `.queue` | Lihat lagu yang sedang diproses dan antrean berikutnya. |
+| `.skip` | Lewati unduhan saat ini atau, jika audio sudah dikirim, gunakan lagi setelahnya untuk melewati lagu berikutnya. Audio yang sudah mulai dikirim tidak dapat ditarik dari chat. |
+| `.stop` | Hentikan antrean dan batalkan unduhan yang sedang berjalan. |
+
+Antrean dipisahkan per grup/chat, maksimum 10 lagu menunggu, dan hasil pencarian berlaku 5 menit. Antrean bersifat sementara dan dikosongkan saat bot dimulai ulang. Audio dikirim sebagai MP3 hasil stream/transcode Jellyfin dengan batas 50 MB. Fitur ini tidak menyematkan WebView atau memutar audio streaming di dalam antarmuka WhatsApp; WhatsApp menampilkan dan memutar pesan audionya sendiri.
 
 ### Stiker
 
