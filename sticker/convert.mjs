@@ -1,8 +1,10 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { run, withTmp, hasAudio, duration, UserError } from './media.mjs';
 import { buildExif, injectExif } from './webp.mjs';
 
+const MONASPACE_NEON_FONT = fileURLToPath(new URL('./fonts/Monaspace Neon Var.ttf', import.meta.url));
 const TEXT_FONT_FILES = {
   Arial: {
     win32: ['C:/Windows/Fonts/arialbd.ttf'],
@@ -29,6 +31,7 @@ const TEXT_FONT_FILES = {
     darwin: ['/System/Library/Fonts/Supplemental/Comic Sans MS.ttf'],
     linux: ['/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', '/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf'],
   },
+  'Monaspace Neon': { bundled: [MONASPACE_NEON_FONT] },
 };
 
 function wrapText(text, maxChars) {
@@ -68,7 +71,10 @@ function escapeFilterValue(value) {
 }
 
 async function findTextFont(font) {
-  const candidates = TEXT_FONT_FILES[font]?.[process.platform] || [];
+  const candidates = [
+    ...(TEXT_FONT_FILES[font]?.bundled || []),
+    ...(TEXT_FONT_FILES[font]?.[process.platform] || []),
+  ];
   for (const candidate of candidates) {
     try {
       await fs.access(candidate);

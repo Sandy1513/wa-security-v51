@@ -27,6 +27,9 @@ assert.throws(() => validatePatch(JSON.parse('{"__proto__":{"x":1}}')), /tidak d
 assert.deepEqual(validatePatch({ allowDomains: [' GitHub.com ', 'github.com', ''] }).allowDomains, ['github.com'], 'trim + lowercase + dedupe');
 assert.deepEqual(validatePatch({ prefix: '!!' }, GROUP_KEYS), { prefix: '!!' });
 assert.throws(() => validatePatch({ prefix: 'abc' }, GROUP_KEYS), /simbol tanpa spasi/);
+assert.deepEqual(validatePatch({ warningMessage: 'Awas {{mention}}' }), { warningMessage: 'Awas {{mention}}' });
+assert.throws(() => validatePatch({ warningMessage: 12 }), /harus teks/);
+assert.deepEqual(validatePatch({ stickerTextFont: 'Monaspace Neon' }), { stickerTextFont: 'Monaspace Neon' });
 assert.deepEqual(validatePatch({ stickerTextFont: 'Georgia', stickerTextBackgroundColor: '#12aBcF', stickerTextFontSize: 64 }).stickerTextFontSize, 64);
 assert.throws(() => validatePatch({ stickerTextFont: 'Unknown Font' }), /pilihan tidak dikenal/);
 assert.throws(() => validatePatch({ stickerTextColor: 'red' }), /#RRGGBB/);
@@ -74,6 +77,7 @@ const mkSock = (opts = {}) => {
     groupMetadata: async () => ({ subject: 'Grup Uji', participants: [{ id: '6280000000000@s.whatsapp.net', admin: opts.botAdmin === false ? null : 'admin' }, { id: ADMIN, admin: 'admin' }, { id: MEMBER }] }),
     sendMessage: async (j, c) => { if (c.delete && opts.deleteFails) throw Error('bot bukan admin'); calls.push(c); return { key: {} }; },
     groupParticipantsUpdate: async (j, ids, a) => { if (opts.kickFails) throw Error('ditolak'); calls.push({ kick: ids[0], a }); },
+    groupInviteCode: async () => { if (opts.inviteFails) throw Error('ditolak'); calls.push({ inviteCode: J }); return opts.inviteCode || 'test-invite-code'; },
   };
 };
 let mid = 0;
@@ -83,16 +87,24 @@ const run = silence(async (sock, who, text, extra) => { T.setSock(sock); T.clear
 bot.updateGroup(J, { welcomeEnabled: true, welcomeMessage: 'Selamat datang {{mention}} di {{group}}!' });
 const welcomeSock = mkSock();
 T.setSock(welcomeSock);
-await T.onGroupParticipantsUpdate(welcomeSock, { id: J, action: 'add', participants: [MEMBER, BOT] });
-const welcome = welcomeSock.calls.find((c) => c.text?.includes('Selamat datang'));
-assert.match(welcome.text, /@6282222222222 di Grup Uji/);
-assert.deepEqual(welcome.mentions, [MEMBER], 'new member dimention, bot sendiri tidak ikut');
+T.setWelcomeBatchDelay(20);
+await Promise.all([
+  T.onGroupParticipantsUpdate(welcomeSock, { id: J, action: 'add', participants: [MEMBER, BOT] }),
+  T.onGroupParticipantsUpdate(welcomeSock, { id: J, action: 'add', participants: [ADMIN, MEMBER] }),
+]);
+await new Promise((resolve) => setTimeout(resolve, 30));
+const welcomeMessages = welcomeSock.calls.filter((c) => c.text?.includes('Selamat datang'));
+assert.equal(welcomeMessages.length, 1, 'beberapa event join berdekatan digabung menjadi satu intro card');
+const welcome = welcomeMessages[0];
+assert.match(welcome.text, /@6282222222222 @6281111111111 di Grup Uji/);
+assert.deepEqual(welcome.mentions, [MEMBER, ADMIN], 'tag semua anggota baru satu kali dan tidak tag bot');
 await T.onGroupParticipantsUpdate(welcomeSock, { id: J, action: 'remove', participants: [ADMIN] });
 assert.equal(welcomeSock.calls.length, 1, 'card tidak dikirim saat member keluar');
 bot.updateGroup(J, { welcomeEnabled: false });
 await T.onGroupParticipantsUpdate(welcomeSock, { id: J, action: 'add', participants: [ADMIN] });
 assert.equal(welcomeSock.calls.length, 1, 'intro card nonaktif tidak terkirim');
 bot.resetGroup(J);
+T.setWelcomeBatchDelay(1000);
 ok('intro card: join group, placeholder, mention anggota, toggle, dan validasi isi');
 
 const menuSock = mkSock();
@@ -106,6 +118,22 @@ assert.doesNotMatch(menuSock.calls.at(-1).text, /\.warn|\.kick|\.open|\.warnings
 await T.handle(menuSock, msg(ADMIN, '.menu'));
 assert.match(menuSock.calls.at(-1).text, /WA SECURITY · ADMIN/);
 assert.match(menuSock.calls.at(-1).text, /\.warn/);
+assert.match(menuSock.calls.at(-1).text, /\.link/);
+const linkSock = mkSock();
+T.setSock(linkSock);
+T.clearMd();
+await T.handle(linkSock, msg(MEMBER, '.link'));
+assert.match(linkSock.calls.at(-1).text, /tidak tersedia untuk member/);
+assert.ok(!linkSock.calls.some((c) => c.inviteCode), 'member tidak dapat mengambil link undangan');
+await T.handle(linkSock, msg(ADMIN, '.link'));
+assert.match(linkSock.calls.at(-1).text, /https:\/\/chat\.whatsapp\.com\/test-invite-code/);
+const failedLinkSock = mkSock({ inviteFails: true });
+T.setSock(failedLinkSock);
+T.clearMd();
+await T.handle(failedLinkSock, msg(ADMIN, '.link'));
+assert.match(failedLinkSock.calls.at(-1).text, /Gagal mengambil link grup/);
+T.setSock(menuSock);
+T.clearMd();
 bot.updateGroup(J, { memberMenuCommands: ['ping'], adminMenuCommands: ['ping'] });
 await T.handle(menuSock, msg(MEMBER, '.runtime'));
 assert.match(menuSock.calls.at(-1).text, /tidak tersedia untuk member/);
@@ -145,6 +173,17 @@ ok('command .brat terhubung ke pemroses WhatsApp');
 let s1 = mkSock();
 assert.equal(await run(s1, MEMBER, 'lihat https://evil.example/x'), true);
 assert.ok(s1.calls.some((c) => c.delete) && s1.calls.some((c) => c.text?.includes('Link')), 'link dihapus + peringatan');
+bot.updateFeatures({ warningMessage: '⚠️ @{{mention}}: {{reason}} di {{group}} — {{count}}/{{threshold}}' });
+const templateWarningSock = mkSock();
+assert.equal(await run(templateWarningSock, MEMBER, 'lihat https://evil.example/template'), true);
+assert.ok(templateWarningSock.calls.some((c) => c.text?.includes('⚠️ @6282222222222: Link di Grup Uji —')), 'template warning otomatis merender placeholder');
+const manualWarningSock = mkSock();
+T.setSock(manualWarningSock);
+T.clearMd();
+await T.handle(manualWarningSock, msg(ADMIN, '.warn 6282222222222'));
+assert.match(manualWarningSock.calls.at(-1).text, /⚠️ @6282222222222: Peringatan admin di Grup Uji/);
+assert.deepEqual(manualWarningSock.calls.at(-1).mentions, [MEMBER]);
+bot.updateFeatures({ warningMessage: '' });
 s1 = mkSock();
 assert.equal(await run(s1, ADMIN, 'https://evil.example/x'), false, 'admin dikecualikan');
 // moderasi tidak berhenti ketika hapus pesan gagal (review #12)
@@ -163,6 +202,7 @@ T.db.features.threshold = 3;
 ok('moderasi: link, admin kebal, tiap langkah berdiri sendiri, kick hanya bila bot admin');
 
 // ---- whitelist domain: cocok host, bukan substring
+T.windows.clear();
 bot.updateFeatures({ allowDomains: ['good.com'] });
 for (const [text, flagged] of [['https://good.com/a', false], ['https://sub.good.com/a', false], ['https://evil.example/?x=good.com', true], ['https://notgood.com', true], ['https://good.com.evil.example', true]]) {
   const sx = mkSock();

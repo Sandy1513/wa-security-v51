@@ -42,6 +42,7 @@ const GLYPHS = {
   chevron: [['path', { d: 'm15 18-6-6 6-6' }]],
   check: [['path', { d: 'm5 12 4 4L19 6' }]],
   minus: [['path', { d: 'M5 12h14' }]],
+  refresh: [['path', { d: 'M20 7v5h-5' }], ['path', { d: 'M20 12a8 8 0 1 1-2.34-5.66L20 9' }]],
 };
 const icon = (name, size = 16) => {
   const el = s('svg', { class: 'icon', width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.6', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false' });
@@ -74,7 +75,7 @@ function toast(msg, err) {
 const safe = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { toast(e.message, true); } };
 
 // ------------------------------------------------------------------ data bersama
-const S = { state: null, health: null };
+const S = { state: null, health: null, connected: false, groupsSignature: null, refreshPending: false, groupErrorNotified: false, openGroups: [] };
 const CON = { lines: [], lastId: 0, live: false, tags: new Set(), warnOnly: false, q: '', paused: false, buffer: 0, auto: true, subs: new Set() };
 const notify = (x) => CON.subs.forEach((fn) => fn(x));
 function pushLine(l) {
@@ -102,6 +103,12 @@ const sw = (checked, onchange, disabled) => {
 };
 const lineEl = (l, mini) => h('div', { class: `ln ${l.level}${mini ? ' mini' : ''}` }, h('time', { class: 'dim' }, clock(l.time)), h('span', { class: 't' }, l.tag), h('span', { class: 'x' }, l.text));
 const head = (n, title, sub) => [h('div', { class: 'eyebrow' }, `${n} / ${title}`), h('h1', {}, title), h('p', { class: 'sub' }, sub)];
+const NAV_GROUPS = [
+  ['Workspace', ['overview', 'console']],
+  ['Manage', ['whatsapp', 'security', 'groups']],
+  ['Tools', ['translate', 'stickers']],
+  ['System', ['settings']],
+];
 
 async function saveFeatures(patch) {
   const r = await api('/api/features', { patch });
@@ -307,6 +314,17 @@ function viewSecurity() {
   const thr = h('input', { type: 'number', min: 1, max: 20, value: c.threshold });
   el.append(h('div', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', {}, 'Ambang')), h('div', { class: 'card-b' }, h('div', { class: 'fields' }, h('div', { class: 'field' }, h('label', {}, 'Batas peringatan'), thr, h('small', {}, 'Jumlah peringatan sebelum auto-kick (1–20)'))),
     h('div', { class: 'space-14' }), h('button', { class: 'btn solid', onclick: safe(async () => { await saveFeatures({ threshold: Number(thr.value) }); toast('Ambang disimpan'); }) }, 'Simpan ambang'))));
+  const warningMessage = h('textarea', { class: 'warning-template', rows: 5, maxlength: 1500, placeholder: '⚠️ @{{mention}}: {{reason}} terdeteksi. Peringatan {{count}}/{{threshold}}.', value: c.warningMessage || '' });
+  el.append(h('div', { class: 'card warning-template-card' },
+    h('div', { class: 'card-h' }, h('h2', {}, 'Pengumuman peringatan')),
+    h('div', { class: 'card-b' },
+      h('div', { class: 'field' }, h('label', {}, 'Teks peringatan'), warningMessage,
+        h('small', {}, 'Bisa beberapa baris. Placeholder: {{mention}}, {{reason}}, {{count}} (jumlah warning), {{threshold}} (batas auto-kick), {{group}}. Kosongkan untuk memakai teks bawaan.')),
+      h('div', { class: 'space-14' }),
+      h('button', { class: 'btn solid', onclick: safe(async () => {
+        await saveFeatures({ warningMessage: warningMessage.value });
+        toast('Teks peringatan disimpan');
+      }) }, 'Simpan teks peringatan'))));
   el.append(h('div', { class: 'card' }, listEditor('Domain yang diizinkan', c.allowDomains, async (l) => (await saveFeatures({ allowDomains: l })).allowDomains, 'contoh.com')),
     h('div', { class: 'card' }, listEditor('Kata terlarang', c.badwords, async (l) => (await saveFeatures({ badwords: l })).badwords, 'kata')));
   return { el };
@@ -321,6 +339,7 @@ const MEMBER_MENU_OPTIONS = [
 ];
 const ADMIN_MENU_OPTIONS = [
   ...MEMBER_MENU_OPTIONS,
+  ['link', '.link — Ambil link grup'],
   ['warn', '.warn — Beri peringatan'], ['warnings', '.warnings — Lihat peringatan'], ['unwarn', '.unwarn — Kurangi peringatan'],
   ['kick', '.kick — Keluarkan anggota'], ['promote', '.promote — Jadikan admin'], ['demote', '.demote — Cabut admin'],
   ['open', '.open — Buka grup'], ['close', '.close — Tutup grup'], ['tagall', '.tagall — Mention semua'],
@@ -330,9 +349,10 @@ const ADMIN_MENU_OPTIONS = [
 function viewGroups() {
   const box = h('div');
   const el = h('div', {}, ...head('05', 'Groups', 'Grup yang dikenal bot. Ubah satu aturan untuk membuat override khusus grup; "Reset" mengembalikan ke aturan global.'), box);
-  const open = new Set();
+  const open = new Set(S.openGroups);
   async function load() {
     const list = await api('/api/groups');
+    S.groupsSignature = JSON.stringify(list);
     const g = S.state.config;
     box.replaceChildren(...(list.length ? list.map((x) => {
       const ov = x.overrides, n = Object.keys(ov).length;
@@ -389,7 +409,7 @@ function viewGroups() {
       return h('div', { class: 'card' }, h('div', { class: 'card-h' },
         h('div', {}, h('b', {}, x.name || 'Grup tanpa nama'), h('div', { class: 'dim mono group-jid' }, x.jid)),
         h('div', { class: 'row' }, n ? tag(`${n} override`, true) : tag('global'), n ? h('button', { class: 'btn sm', onclick: safe(async () => { await api('/api/group/reset', { jid: x.jid }); toast('Dikembalikan ke global'); load(); }) }, 'Reset') : null,
-          h('button', { class: 'btn sm', onclick: () => { open.has(x.jid) ? open.delete(x.jid) : open.add(x.jid); load(); } }, open.has(x.jid) ? 'Tutup' : 'Atur'))), open.has(x.jid) ? body : null);
+          h('button', { class: 'btn sm', onclick: () => { open.has(x.jid) ? open.delete(x.jid) : open.add(x.jid); S.openGroups = [...open]; load(); } }, open.has(x.jid) ? 'Tutup' : 'Atur'))), open.has(x.jid) ? body : null);
     }) : [h('div', { class: 'card empty' }, 'Belum ada grup. Grup muncul setelah bot menerima pesan dari grup.')]));
   }
   safe(load)();
@@ -436,7 +456,7 @@ function viewTranslate() {
 function viewStickers() {
   const c = S.state?.config;
   if (!c) return { el: h('div') };
-  const textFonts = ['Arial', 'Georgia', 'Courier New', 'Impact', 'Comic Sans MS'].map((font) => [font, font]);
+  const textFonts = ['Monaspace Neon', 'Arial', 'Georgia', 'Courier New', 'Impact', 'Comic Sans MS'].map((font) => [font, font]);
   return { el: h('div', {}, ...head('07', 'Stickers', 'Perintah .s, .s full, .s silent, .ss, .toimg, dan .brat <teks>. Memerlukan FFmpeg.'), form(c, [
     { key: 'stickerEnabled', type: 'bool', label: 'Stiker aktif' }, { key: 'stickerAudio', type: 'bool', label: 'Audio video terpisah', hint: '.s pada video juga kirim voice note' }, { key: 'stickerSound', type: 'bool', label: 'Sound sticker (.ss)', hint: 'Format tidak resmi' },
     { key: 'stickerMaxSeconds', type: 'number', label: 'Durasi maks (detik)', min: 1, max: 60 }, { key: 'stickerMaxInputMB', type: 'number', label: 'Media masuk maks (MB)', min: 1, max: 100 },
@@ -463,13 +483,16 @@ function viewSettings() {
 // ------------------------------------------------------------------ kerangka & routing
 const VIEWS = { overview: viewOverview, console: viewConsole, whatsapp: viewWhatsapp, security: viewSecurity, groups: viewGroups, translate: viewTranslate, stickers: viewStickers, settings: viewSettings };
 const NAMES = { overview: 'Overview', console: 'Console', whatsapp: 'WhatsApp', security: 'Security', groups: 'Groups', translate: 'Translate', stickers: 'Stickers', settings: 'Settings' };
-let main, nav, live, cur = null;
+const CONFIG_VIEWS = new Set(['security', 'groups', 'translate', 'stickers']);
+let main, pageHost, nav, live, syncStatus, syncText, refreshButton, pageTitle, cur = null;
 function go(tab) {
   if (location.hash !== '#' + tab) { location.hash = '#' + tab; return; }
   cur?.cleanup?.();
   cur = VIEWS[tab]();
   cur.el.classList.add('page-enter');
-  main.replaceChildren(cur.el);
+  pageHost.replaceChildren(cur.el);
+  main.setAttribute('aria-busy', 'false');
+  pageTitle.textContent = NAMES[tab];
   nav.querySelectorAll('button').forEach((b) => {
     const active = b.dataset.tab === tab;
     b.classList.toggle('on', active);
@@ -487,17 +510,79 @@ function paintRail() {
   live.setAttribute('aria-label', `Status WhatsApp: ${status}`);
   live.replaceChildren(h('span', { class: 'sq' }), h('span', { class: 'live-text' }, status));
 }
-async function poll() {
+function paintSync() {
+  if (!syncStatus) return;
+  const pending = S.refreshPending;
+  syncStatus.className = `sync-status${S.connected ? ' connected' : ' disconnected'}${pending ? ' pending' : ''}`;
+  syncText.textContent = pending ? 'Perubahan tersedia' : S.connected ? 'Auto-refresh aktif' : 'Menyambungkan ulang…';
+  refreshButton.setAttribute('aria-label', pending ? 'Muat perubahan dashboard' : 'Segarkan dashboard');
+  refreshButton.title = pending ? 'Muat perubahan dari perangkat lain' : 'Segarkan sekarang';
+  refreshButton.classList.toggle('has-update', pending);
+  refreshButton.replaceChildren(icon('refresh', 14), h('span', {}, pending ? 'Muat perubahan' : 'Segarkan'));
+}
+async function poll(force = false) {
+  const previousConfig = S.state?.config ? JSON.stringify(S.state.config) : null;
+  const wasConnected = S.connected;
   try {
     S.state = await api('/api/state');
+    S.connected = true;
     paintRail();
-    cur?.onState?.();
-  } catch { /* coba lagi pada giliran berikutnya */ }
+    const tab = location.hash.slice(1);
+    const configChanged = previousConfig !== null && previousConfig !== JSON.stringify(S.state.config);
+    let groupsChanged = false;
+    if (tab === 'groups') {
+      try {
+        const groups = await api('/api/groups');
+        const signature = JSON.stringify(groups);
+        groupsChanged = S.groupsSignature !== null && S.groupsSignature !== signature;
+        S.groupsSignature = signature;
+        S.groupErrorNotified = false;
+      } catch (e) {
+        if (!S.groupErrorNotified) {
+          toast('Gagal memperbarui daftar grup: ' + e.message, true);
+          S.groupErrorNotified = true;
+        }
+      }
+    }
+    const shouldRefresh = (configChanged && CONFIG_VIEWS.has(tab)) || groupsChanged;
+    if (shouldRefresh || (force && S.refreshPending) || (!wasConnected && cur && CONFIG_VIEWS.has(tab))) {
+      const focusedEditor = main.contains(document.activeElement) && document.activeElement.matches('input, select, textarea');
+      if (focusedEditor && !force) {
+        if (!S.refreshPending) toast('Ada perubahan dari perangkat lain. Simpan atau pilih “Muat perubahan” untuk memperbarui halaman.');
+        S.refreshPending = true;
+      } else {
+        S.refreshPending = false;
+        route();
+        if (shouldRefresh) toast('Dashboard diperbarui dari perangkat lain');
+      }
+    } else cur?.onState?.();
+    paintSync();
+  } catch (e) {
+    S.connected = false;
+    paintRail();
+    paintSync();
+    if (wasConnected) toast('Koneksi dashboard terputus; mencoba kembali otomatis. ' + e.message, true);
+  }
 }
 async function boot() {
-  nav = h('nav', { id: 'primary-navigation', class: 'nav', 'aria-label': 'Navigasi utama' }, Object.keys(VIEWS).map((k) => h('button', { 'data-tab': k, 'aria-label': NAMES[k], title: NAMES[k], onclick: () => go(k) }, icon(k), h('span', {}, NAMES[k]))));
+  const navButton = (k) => h('button', { 'data-tab': k, 'aria-label': NAMES[k], title: NAMES[k], onclick: () => go(k) }, icon(k), h('span', {}, NAMES[k]));
+  nav = h('nav', { id: 'primary-navigation', class: 'nav', 'aria-label': 'Navigasi utama' },
+    NAV_GROUPS.map(([label, tabs]) => h('div', { class: 'nav-group' }, h('div', { class: 'nav-group-label' }, label), tabs.map(navButton))));
   live = h('div', { class: 'live' });
-  main = h('main');
+  syncText = h('span', {}, 'Menyiapkan sinkronisasi…');
+  syncStatus = h('div', { class: 'sync-status', role: 'status', 'aria-live': 'polite' }, h('span', { class: 'sync-dot' }), syncText);
+  refreshButton = h('button', { class: 'btn sm refresh-btn', type: 'button', onclick: () => poll(true) }, icon('refresh', 14), h('span', {}, 'Segarkan'));
+  pageTitle = h('strong', { class: 'topbar-title', 'aria-live': 'polite', 'aria-atomic': 'true' }, 'Overview');
+  pageHost = h('div', { class: 'page-host' },
+    h('div', { class: 'loading-screen', role: 'status' },
+      h('div', { class: 'loading-copy' }, h('span', { class: 'loading-spinner' }), h('span', {}, 'Menyiapkan dashboard…')),
+      h('div', { class: 'skeleton-grid' }, ...Array.from({ length: 4 }, () => h('div', { class: 'skeleton-card' }))),
+      h('div', { class: 'skeleton-panel' })));
+  main = h('main', { 'aria-label': 'Konten dashboard', 'aria-busy': 'true' },
+    h('header', { class: 'topbar' },
+      h('div', { class: 'topbar-heading' }, h('span', { class: 'topbar-eyebrow' }, 'WA SECURITY / WORKSPACE'), pageTitle),
+      h('div', { class: 'topbar-actions' }, syncStatus, refreshButton)),
+    pageHost);
   const app = h('div', { class: 'app' });
   const collapse = h('button', {
     class: 'btn sm rail-toggle',
@@ -529,12 +614,14 @@ async function boot() {
   try {
     CON.lines = await api('/api/console?limit=500');
     CON.lastId = CON.lines.length ? CON.lines[CON.lines.length - 1].id : 0;
-  } catch { /* stream akan mengisi */ }
+  } catch (e) { toast('Riwayat console belum dapat dimuat: ' + e.message, true); }
   await poll();
   connectConsole();
   window.addEventListener('hashchange', route);
   route();
-  setInterval(poll, 4000);
+  setInterval(() => { if (!document.hidden) poll(); }, 4000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+  window.addEventListener('online', () => poll(true));
 }
 boot();
 })();

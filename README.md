@@ -28,7 +28,13 @@ Jangan hapus `data/session` saat update. Cadangkan seluruh folder `data` sebelum
 **Keamanan dashboard**: HTTP Basic + perbandingan waktu-konstan, batas percobaan gagal per IP, batas permintaan, cek Origin untuk request mutasi, CSP `default-src 'none'` tanpa skrip/gaya inline, semua teks dipasang sebagai teks. Dashboard HTTP biasa tidak terenkripsi: akses lewat HTTPS dari platform/reverse proxy (`TRUST_PROXY=1`).
 
 ## Perintah
-`.menu .ping .runtime .groupinfo .listadmin .warn .warnings .unwarn .kick .promote .demote .open .close .tagall .hidetag .lockdown .unlockdown .setrule .tr .translate .ytsearch .music .s .s full .s silent .ss .toimg .brat`
+`.menu .ping .runtime .groupinfo .listadmin .link .warn .warnings .unwarn .kick .promote .demote .open .close .tagall .hidetag .lockdown .unlockdown .setrule .tr .translate .ytsearch .music .s .s full .s silent .ss .toimg .brat`
+
+`.link` hanya dapat dipakai admin grup dan membalas tautan undangan grup tempat command dikirim. Bot harus menjadi admin grup.
+
+### Pengumuman peringatan
+
+Di dashboard **Security → Pengumuman peringatan**, atur teks yang dikirim untuk pelanggaran otomatis dan command `.warn`. Placeholder yang tersedia: `{{mention}}`, `{{reason}}`, `{{count}}`, `{{threshold}}`, dan `{{group}}`. Kosongkan teks untuk kembali ke format bawaan.
 
 Command yang dikenali tidak dihitung sebagai spam chat biasa, tetapi anti-flood tetap membatasi enam command dari pengguna yang sama dalam delapan detik.
 
@@ -53,7 +59,7 @@ Bot hanya membagikan metadata dan tautan; bot tidak mengunduh atau mengirim audi
 
 ### Intro card anggota baru
 
-Di dashboard buka **Groups → Atur** pada grup yang diinginkan. Tempel teks intro card, aktifkan **Kirim otomatis saat member masuk**, lalu pilih **Simpan intro card**. Fitur ini nonaktif secara default dan hanya mengirim ke grup saat anggota baru ditambahkan.
+Di dashboard buka **Groups → Atur** pada grup yang diinginkan. Tempel teks intro card, aktifkan **Kirim otomatis saat member masuk**, lalu pilih **Simpan intro card**. Fitur ini nonaktif secara default. Join yang datang berdekatan digabung selama jeda satu detik menjadi satu intro card yang men-tag semua anggota baru.
 
 Gunakan `{{mention}}` untuk menandai anggota baru dan `{{group}}` untuk menyisipkan nama grup. Jika `{{mention}}` tidak dicantumkan, bot otomatis menambahkan mention di awal pesan. Batas isi 1.500 karakter.
 
@@ -63,7 +69,7 @@ Perintah `.menu` otomatis menampilkan menu sesuai peran di grup. Di **Groups →
 
 ### Stiker teks
 
-Kirim `.brat <teks>` untuk membuat stiker teks statis, misalnya `.brat semangat terus!`. Di dashboard **Stickers**, Anda dapat mengaktifkan fitur serta mengatur font, ukuran tulisan, warna tulisan, dan warna latar; pengaturan gaya berlaku untuk semua stiker teks. Stiker teks menggunakan metadata pack yang sama dengan stiker biasa dan mendukung maksimal 240 karakter.
+Kirim `.brat <teks>` untuk membuat stiker teks statis, misalnya `.brat semangat terus!`. Di dashboard **Stickers**, Anda dapat mengaktifkan fitur serta mengatur font, ukuran tulisan, warna tulisan, dan warna latar; pengaturan gaya berlaku untuk semua stiker teks. Font bawaan adalah Monaspace Neon v1.400 dari [GitHub Next](https://github.com/githubnext/monaspace/releases/tag/v1.400), dibundel bersama bot. Stiker teks menggunakan metadata pack yang sama dengan stiker biasa dan mendukung maksimal 240 karakter. Monaspace didistribusikan di bawah SIL Open Font License 1.1; salinan lisensi ada di `sticker/fonts/OFL.txt`.
 
 ### Prefix command per grup
 

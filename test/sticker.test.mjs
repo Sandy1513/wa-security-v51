@@ -39,6 +39,8 @@ const textWebp = await makeTextSticker('Hello from text sticker', {
   font: 'Arial', backgroundColor: '#123456', textColor: '#ABCDEF', fontSize: 54, pack: 'Text pack', author: 'Tester',
 });
 assert.ok(chunks(textWebp.webp).includes('EXIF') && chunks(textWebp.webp).some((c) => c.startsWith('VP8')) && textWebp.webp.length <= 100 * 1024);
+const monaspaceWebp = await makeTextSticker('Monaspace Neon bundled font', { font: 'Monaspace Neon' });
+assert.ok(chunks(monaspaceWebp.webp).some((c) => c.startsWith('VP8')), 'font Monaspace terpasang dan bisa dirender');
 assert.ok(textWebp.webp.includes(Buffer.from('"sticker-pack-name":"Text pack"')));
 await assert.rejects(makeTextSticker(''), /tidak boleh kosong/);
 await assert.rejects(makeTextSticker('x'.repeat(241)), /maksimal 240/);

@@ -86,6 +86,8 @@ async function metadata(j) {
   return md;
 }
 const gname = (j) => (j.endsWith('@g.us') ? mdCache.get(j)?.md.subject || db.names[j] || jidUser(j) : 'chat pribadi');
+const welcomeBatches = new Map();
+let welcomeBatchDelay = 1000;
 async function welcomeNewMembers(s, j, participants) {
   if (s !== sock || !j?.endsWith('@g.us') || !Array.isArray(participants)) return;
   const c = cfg(j);
@@ -96,8 +98,12 @@ async function welcomeNewMembers(s, j, participants) {
     return;
   }
   const botUsers = new Set([s.user?.id, s.user?.lid].filter(Boolean).map(jidUser));
-  const members = [...new Set(participants.map((p) => typeof p === 'string' ? p : p?.id)
-    .filter((p) => typeof p === 'string' && p.includes('@')))].filter((p) => !botUsers.has(jidUser(p)));
+  const uniqueMembers = new Map();
+  for (const item of participants) {
+    const member = typeof item === 'string' ? item : item?.id;
+    if (typeof member === 'string' && member.includes('@') && !uniqueMembers.has(jidUser(member))) uniqueMembers.set(jidUser(member), member);
+  }
+  const members = [...uniqueMembers.values()].filter((p) => !botUsers.has(jidUser(p)));
   if (!members.length) return;
   let groupName = gname(j);
   try { groupName = (await metadata(j)).subject || groupName; }
@@ -109,10 +115,26 @@ async function welcomeNewMembers(s, j, participants) {
   await s.sendMessage(j, { text, mentions: members });
   log(`Intro card dikirim untuk ${members.length} anggota baru di ${groupName}`, 'welcome');
 }
+function queueWelcome(s, j, participants) {
+  if (s !== sock || !j?.endsWith('@g.us') || !Array.isArray(participants) || !cfg(j).welcomeEnabled) return;
+  let batch = welcomeBatches.get(j);
+  if (!batch || batch.sock !== s) {
+    if (batch) clearTimeout(batch.timer);
+    batch = { sock: s, participants: [], timer: null };
+    welcomeBatches.set(j, batch);
+  }
+  batch.participants.push(...participants);
+  clearTimeout(batch.timer);
+  batch.timer = setTimeout(() => {
+    welcomeBatches.delete(j);
+    welcomeNewMembers(s, j, batch.participants).catch((e) => log('Intro card gagal: ' + e.message, 'welcome', 'error'));
+  }, welcomeBatchDelay);
+  batch.timer.unref?.();
+}
 async function onGroupParticipantsUpdate(s, update = {}) {
   const { id, action, participants = [] } = update || {};
   if (id) mdCache.delete(id);
-  if (action === 'add') await welcomeNewMembers(s, id, participants);
+  if (action === 'add') queueWelcome(s, id, participants);
 }
 /** Cocokkan terhadap id/lid/nomor telepon (grup dengan alamat LID). */
 async function isAdmin(j, ids) {
@@ -127,6 +149,18 @@ async function warn(j, u) {
   db.warnings[k] = (db.warnings[k] || 0) + 1;
   save();
   return db.warnings[k];
+}
+
+function formatWarning(c, j, u, reason, count, fallback) {
+  const template = String(c.warningMessage || '').trim() || fallback;
+  const values = {
+    mention: jidUser(u),
+    reason,
+    count: String(count),
+    threshold: String(c.threshold),
+    group: gname(j),
+  };
+  return template.replace(/\{\{(mention|reason|count|threshold|group)\}\}/g, (_, key) => values[key]);
 }
 
 // ------------------------------------------------------------------ moderasi
@@ -147,7 +181,10 @@ async function moderate(s, m, j, why, c) {
   };
   if (c.autoDelete) await step('hapus pesan', () => s.sendMessage(j, { delete: m.key }));
   const n = c.autoWarn ? await warn(j, u) : 0;
-  await step('kirim peringatan', () => s.sendMessage(j, { text: `⚠️ @${jidUser(u)}: ${why} terdeteksi.${c.autoWarn ? ` Peringatan ${n}/${c.threshold}.` : ''}`, mentions: [u] }));
+  const warningCount = c.autoWarn ? n : (db.warnings[j + '|' + jidUser(u)] || 0);
+  const fallback = `⚠️ @{{mention}}: {{reason}} terdeteksi.${c.autoWarn ? ` Peringatan {{count}}/{{threshold}}.` : ''}`;
+  const warning = formatWarning(c, j, u, why, warningCount, fallback);
+  await step('kirim peringatan', () => s.sendMessage(j, { text: warning, mentions: [u] }));
   let kicked = false;
   if (c.autoKick && n >= c.threshold) {
     if (await isAdmin(j, botIds(s)).catch(() => false)) {
@@ -362,7 +399,7 @@ async function musicCommand(s, m, j, t) {
 const MENU_USAGE = {
   ping: '.ping', runtime: '.runtime', groupinfo: '.groupinfo', listadmin: '.listadmin',
   tr: '.tr id teks', ytsearch: '.ytsearch kata kunci', s: '.s (foto/video)', ss: '.ss (sound sticker)', toimg: '.toimg (balas stiker)', brat: '.brat <teks>',
-  warn: '.warn @user', warnings: '.warnings @user', unwarn: '.unwarn @user', kick: '.kick @user',
+  link: '.link', warn: '.warn @user', warnings: '.warnings @user', unwarn: '.unwarn @user', kick: '.kick @user',
   promote: '.promote @user', demote: '.demote @user', open: '.open', close: '.close',
   tagall: '.tagall', hidetag: '.hidetag', lockdown: '.lockdown', unlockdown: '.unlockdown', setrule: '.setrule antiLink on/off',
 };
@@ -370,7 +407,7 @@ function menuText(commands, role, prefix) {
   const lines = commands.filter((cmd) => MENU_USAGE[cmd]).map((cmd) => `┃  ${prefix}${MENU_USAGE[cmd].slice(1)}`);
   return `╭━━━〔 🛡️ WA SECURITY · ${role.toUpperCase()} 〕━━━╮\n┃  ${prefix}menu\n${lines.length ? lines.join('\n') : '┃  Belum ada command dipilih di dashboard.'}\n╰━━━━━━━━━━━━━━━━━━━━━━╯`;
 }
-const ADMIN_CMDS = ['warn', 'unwarn', 'warnings', 'kick', 'promote', 'demote', 'open', 'close', 'tagall', 'hidetag', 'lockdown', 'unlockdown', 'setrule'];
+const ADMIN_CMDS = ['link', 'warn', 'unwarn', 'warnings', 'kick', 'promote', 'demote', 'open', 'close', 'tagall', 'hidetag', 'lockdown', 'unlockdown', 'setrule'];
 const PRIVATE_OK = ['ping', 'menu', 'tr', 'translate', 'ytsearch', 'music', 's', 'sticker', 'stiker', 'ss', 'stickersound', 'soundsticker', 'toimg', 'brat'];
 const COMMANDS = new Set([...ADMIN_CMDS, ...PRIVATE_OK, 'runtime', 'groupinfo', 'listadmin']);
 const COMMAND_ALIASES = { translate: 'tr', music: 'ytsearch', sticker: 's', stiker: 's', stickersound: 'ss', soundsticker: 'ss' };
@@ -426,10 +463,21 @@ async function handle(s, m) {
     case 'runtime': return reply('Uptime: ' + Math.floor((Date.now() - state.uptime) / 1000) + ' detik');
     case 'groupinfo': { const md = await metadata(j); return reply(`Nama: ${md.subject}\nAnggota: ${md.participants.length}`); }
     case 'listadmin': { const md = await metadata(j); return reply('Admin:\n' + md.participants.filter((p) => p.admin).map((p) => '• ' + jidUser(p.id)).join('\n')); }
+    case 'link': {
+      try {
+        const code = await s.groupInviteCode(j);
+        if (!code) throw new Error('WhatsApp tidak mengembalikan kode undangan.');
+        return reply(`🔗 Link grup:\nhttps://chat.whatsapp.com/${encodeURIComponent(code)}`);
+      } catch (e) {
+        log('Gagal mengambil link grup: ' + e.message, 'group', 'error');
+        return reply('Gagal mengambil link grup. Pastikan bot menjadi admin grup dan coba lagi.');
+      }
+    }
     case 'warn': {
       if (!targetJid) return reply('Balas pesan atau mention anggota.');
       const n = await warn(j, targetJid);
-      return s.sendMessage(j, { text: `Peringatan @${jidUser(targetJid)}: ${n}`, mentions: [targetJid] }, { quoted: m });
+      const warning = formatWarning(cfg(j), j, targetJid, 'Peringatan admin', n, 'Peringatan @{{mention}}: {{count}}');
+      return s.sendMessage(j, { text: warning, mentions: [targetJid] }, { quoted: m });
     }
     case 'warnings': return reply('Jumlah peringatan: ' + (db.warnings[j + '|' + jidUser(targetJid || u)] || 0));
     case 'unwarn': {
@@ -602,6 +650,7 @@ module.exports = {
   state, GROUP_KEYS, SCHEMA,
   __test: {
     handle, guard, cfg, windows, translateCommand, trCache, musicCool, onGroupParticipantsUpdate,
+    setWelcomeBatchDelay: (ms) => { welcomeBatchDelay = ms; },
     setTranslator: (fn) => { translateWithH56 = fn; },
     setMusicSearch: (fn) => { musicSearch = fn; },
     get db() { return db; },

@@ -108,6 +108,9 @@ const tabs = async (name) => { $(`[data-tab="${name}"]`).click(); await tick(150
 
 await until(() => $$('.nav button').length === 8);
 await until(() => $('.tile .v'));
+assert.equal($$('.nav-group').length, 4, 'navigasi dikelompokkan');
+assert.equal($('.topbar-title').textContent, 'Overview');
+await until(() => $('.sync-status.connected'));
 assert.equal($$('.tile').length, 4);
 assert.equal($$('.nav .icon').length, 8, 'ikon dekoratif tersedia pada semua halaman');
 assert.equal($$('.tile-label .icon').length, 4, 'metrik overview memiliki ikon');
@@ -183,12 +186,19 @@ thr.value = '99';
 $$('.btn.solid').find((b) => b.textContent === 'Simpan ambang').click();
 await until(() => $('.toast.err'));
 assert.equal(bot.snapshot().config.threshold, 3, 'ambang tidak berubah bila ditolak server');
+assert.ok($('.warning-template'), 'pengaturan teks pengumuman peringatan tersedia');
+$('.warning-template').value = 'Awas @{{mention}}: {{reason}}';
+$$('.btn.solid').find((b) => b.textContent === 'Simpan teks peringatan').click();
+await until(() => bot.snapshot().config.warningMessage === 'Awas @{{mention}}: {{reason}}');
+bot.updateFeatures({ threshold: 8 });
+await until(() => $('input[type=number]')?.value === '8', 8000);
+assert.equal($('input[type=number]').value, '8', 'perubahan dari perangkat lain otomatis memperbarui halaman Security');
 const dom1 = $$('input[type=text]').find((i) => i.placeholder === 'contoh.com');
 dom1.value = 'Github.com';
 dom1.parentElement.querySelector('button').click();
 await until(() => $$('.chip').some((c) => c.textContent.includes('github.com')));
 assert.ok(bot.snapshot().config.allowDomains.includes('github.com'));
-ok('tampilan security: saklar tersimpan ke server, ambang ditolak, daftar domain');
+ok('tampilan security: saklar tersimpan ke server, ambang ditolak, teks peringatan, daftar domain');
 
 // groups
 await tabs('groups');
@@ -213,10 +223,18 @@ await until(() => bot.__test.db.groups[G]?.memberMenuCommands && !bot.__test.db.
 assert.ok(!bot.__test.db.groups[G].adminMenuCommands.includes('warn'), 'pilihan admin tersimpan');
 $$('.btn.sm').find((b) => b.textContent === 'Reset').click();
 await until(() => !bot.__test.db.groups[G]);
+$$('.toast').forEach((item) => item.remove());
+bot.updateGroup(G, { prefix: '?' });
+await until(() => $$('.toast').some((item) => item.textContent.includes('Dashboard diperbarui dari perangkat lain')), 8000);
+await until(() => $('.group-prefix')?.value === '?');
+assert.equal($('.group-prefix').value, '?', 'perubahan grup dari perangkat lain otomatis diperbarui');
+$$('.btn.sm').find((b) => b.textContent === 'Reset').click();
+await until(() => !bot.__test.db.groups[G]);
 ok('tampilan groups: override, prefix per grup, intro card, pilihan menu member/admin, reset ke global');
 
 await tabs('stickers');
 await until(() => $('.sticker-text-font'));
+assert.ok(Array.from($('.sticker-text-font').options).some((option) => option.value === 'Monaspace Neon'));
 $('.sticker-text-font').value = 'Georgia';
 $('.sticker-text-bg').value = '#123456';
 $('.sticker-text-color').value = '#ABCDEF';
