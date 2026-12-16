@@ -56,6 +56,37 @@ const assertConvertible = (m) => {
   if (m.kind === 'sticker' && m.node.isAnimated) throw new UserError('Stiker animasi tidak bisa dikonversi ulang. Kirim video/GIF aslinya.');
 };
 
+async function deleteOriginal(x, source, own) {
+  if (!['image', 'video'].includes(source.kind)) return;
+  const { s, m, j, log } = x;
+  try {
+    let key;
+    if (own?.node === source.node) {
+      if (!m.key?.id) throw new Error('ID pesan media asli tidak tersedia.');
+      key = m.key;
+    } else {
+      const context = contextOf(unwrap(m.message));
+      if (!context?.stanzaId) throw new Error('ID pesan media yang dibalas tidak tersedia.');
+      const author = context.participant || context.remoteJid || j;
+      const userOf = (jid) => String(jid || '').split('@')[0].split(':')[0];
+      const fromMe = [s.user?.id, s.user?.lid].some((id) => userOf(id) === userOf(author));
+      key = {
+        remoteJid: j, id: context.stanzaId, fromMe,
+        ...(j.endsWith('@g.us') && context.participant ? { participant: context.participant } : {}),
+      };
+    }
+    await s.sendMessage(j, { delete: key });
+    log(`Media ${source.kind} asli dihapus di ${j}`);
+  } catch (e) {
+    log(`Gagal menghapus media ${source.kind} asli di ${j}: ${e.message}`);
+    try {
+      await s.sendMessage(j, { text: 'Stiker berhasil dibuat, tetapi foto/video asli gagal dihapus. Di grup, pastikan bot adalah admin.' }, { quoted: m });
+    } catch (noticeError) {
+      log('Gagal memberi tahu bahwa media asli tidak terhapus: ' + noticeError.message);
+    }
+  }
+}
+
 // ------------------------------------------------------------------ perintah
 async function sticker(x) {
   const { s, m, j, c, args, log } = x;
@@ -84,6 +115,7 @@ async function sticker(x) {
       log('Audio video gagal diekstrak: ' + e.message);
     }
   }
+  await deleteOriginal(x, src, own);
   log(`Stiker ${src.kind} dibuat di ${j}${audioSent ? ' + audio' : ''}`);
 }
 
@@ -117,6 +149,7 @@ async function soundSticker(x) {
   if (!flags.has('pair')) {
     try {
       await deps.sendSoundSticker(s, j, webp, audio, { quoted: m, seconds: await bufferDuration(audio) });
+      await deleteOriginal(x, visual, own);
       log(`Sound sticker dikirim di ${j}`);
       return;
     } catch (e) {
@@ -126,6 +159,7 @@ async function soundSticker(x) {
   }
   await s.sendMessage(j, { sticker: webp }, { quoted: m });
   await s.sendMessage(j, { audio, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: m });
+  await deleteOriginal(x, visual, own);
 }
 
 async function toImage(x) {

@@ -32,6 +32,8 @@ Jangan hapus `data/session` saat update. Cadangkan seluruh folder `data` sebelum
 
 Command yang dikenali tidak dihitung sebagai spam chat biasa, tetapi anti-flood tetap membatasi enam command dari pengguna yang sama dalam delapan detik.
 
+Setelah `.s` atau `.ss` berhasil membuat stiker dari foto/video, bot mencoba menghapus pesan media aslinya. Penghapusan di grup memerlukan bot sebagai admin; jika gagal, bot memberi tahu di chat. Mode `.ss video` tidak menghapus media karena hasilnya tetap video.
+
 ### YouTube search
 
 Perintah: **`.ytsearch <kata kunci>`**
@@ -44,6 +46,16 @@ Cara kerja:
 3. Perintah tersedia di grup dan chat pribadi. Batas kata kunci 100 karakter dan cooldown tiga detik per pengguna membantu mencegah kueri berulang.
 
 Bot hanya membagikan metadata dan tautan; bot tidak mengunduh atau mengirim audio. Jika YouTube atau layanan pencarian gagal, bot memberi tahu pengguna dan mencatat error. Perubahan pada halaman pencarian YouTube dapat memengaruhi layanan pihak ketiga tersebut.
+
+### Intro card anggota baru
+
+Di dashboard buka **Groups → Atur** pada grup yang diinginkan. Tempel teks intro card, aktifkan **Kirim otomatis saat member masuk**, lalu pilih **Simpan intro card**. Fitur ini nonaktif secara default dan hanya mengirim ke grup saat anggota baru ditambahkan.
+
+Gunakan `{{mention}}` untuk menandai anggota baru dan `{{group}}` untuk menyisipkan nama grup. Jika `{{mention}}` tidak dicantumkan, bot otomatis menambahkan mention di awal pesan. Batas isi 1.500 karakter.
+
+### Menu member dan admin
+
+Perintah `.menu` otomatis menampilkan menu sesuai peran di grup. Di **Groups → Atur → Pilihan command menu**, pilih command yang ingin ditampilkan untuk member dan admin. Pilihan member juga membatasi akses command; pilihan admin hanya mengatur tampilan, admin tetap memiliki akses penuh. Secara default menu member tidak menampilkan command warning atau pengaturan grup.
 
 ## Batasan
 - `.ss` (sound sticker) memakai format WhatsApp yang belum resmi; bila gagal otomatis mengirim stiker + voice note. Uji dahulu di grup percobaan.

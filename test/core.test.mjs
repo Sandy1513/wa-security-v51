@@ -34,9 +34,13 @@ assert.throws(() => bot.updateGroup('120363@g.us', { threshold: 999999 }), /angk
 assert.throws(() => bot.updateGroup('120363@g.us', { translateUrl: 'https://x.test' }), /tidak dikenal/);
 assert.throws(() => bot.updateGroup('bukan-jid', { antiLink: false }), /tidak valid/);
 assert.throws(() => bot.updateGroup('120363@g.us', { badwords: [{ a: 1 }] }), Error);
+assert.throws(() => bot.updateGroup('120363@g.us', { memberMenuCommands: ['warn'] }), /pilihan tidak dikenal/);
 assert.deepEqual(bot.updateGroup('120363@g.us', { antiLink: false }).overrides, { antiLink: false });
 bot.updateGroup('120363@g.us', { threshold: 5 });
 assert.deepEqual(T.db.groups['120363@g.us'], { antiLink: false, threshold: 5 }, 'hanya override yang disimpan');
+assert.throws(() => bot.updateGroup('120363999@g.us', { welcomeEnabled: true }), /Isi intro card/);
+assert.deepEqual(bot.updateGroup('120363999@g.us', { welcomeEnabled: true, welcomeMessage: 'Halo {{mention}}' }).overrides, { welcomeEnabled: true, welcomeMessage: 'Halo {{mention}}' });
+bot.resetGroup('120363999@g.us');
 bot.updateFeatures({ antiSpam: false });
 assert.equal(T.cfg('120363@g.us').antiSpam, false, 'override grup mengikuti perubahan global');
 bot.updateFeatures({ antiSpam: true });
@@ -67,6 +71,41 @@ const mkSock = (opts = {}) => {
 let mid = 0;
 const msg = (who, text, extra = {}) => ({ key: { remoteJid: J, participant: who, id: 'm' + ++mid }, message: { conversation: text, ...extra }, messageTimestamp: Math.floor(Date.now() / 1000) });
 const run = silence(async (sock, who, text, extra) => { T.setSock(sock); T.clearMd(); return T.guard(sock, msg(who, text, extra), J, text); });
+
+bot.updateGroup(J, { welcomeEnabled: true, welcomeMessage: 'Selamat datang {{mention}} di {{group}}!' });
+const welcomeSock = mkSock();
+T.setSock(welcomeSock);
+await T.onGroupParticipantsUpdate(welcomeSock, { id: J, action: 'add', participants: [MEMBER, BOT] });
+const welcome = welcomeSock.calls.find((c) => c.text?.includes('Selamat datang'));
+assert.match(welcome.text, /@6282222222222 di Grup Uji/);
+assert.deepEqual(welcome.mentions, [MEMBER], 'new member dimention, bot sendiri tidak ikut');
+await T.onGroupParticipantsUpdate(welcomeSock, { id: J, action: 'remove', participants: [ADMIN] });
+assert.equal(welcomeSock.calls.length, 1, 'card tidak dikirim saat member keluar');
+bot.updateGroup(J, { welcomeEnabled: false });
+await T.onGroupParticipantsUpdate(welcomeSock, { id: J, action: 'add', participants: [ADMIN] });
+assert.equal(welcomeSock.calls.length, 1, 'intro card nonaktif tidak terkirim');
+bot.resetGroup(J);
+ok('intro card: join group, placeholder, mention anggota, toggle, dan validasi isi');
+
+const menuSock = mkSock();
+T.setSock(menuSock);
+T.windows.clear();
+T.clearMd();
+await T.handle(menuSock, msg(MEMBER, '.menu'));
+assert.match(menuSock.calls.at(-1).text, /WA SECURITY · MEMBER/);
+assert.doesNotMatch(menuSock.calls.at(-1).text, /\.warn|\.kick|\.open|\.warnings/);
+await T.handle(menuSock, msg(ADMIN, '.menu'));
+assert.match(menuSock.calls.at(-1).text, /WA SECURITY · ADMIN/);
+assert.match(menuSock.calls.at(-1).text, /\.warn/);
+bot.updateGroup(J, { memberMenuCommands: ['ping'], adminMenuCommands: ['ping'] });
+await T.handle(menuSock, msg(MEMBER, '.runtime'));
+assert.match(menuSock.calls.at(-1).text, /tidak tersedia untuk member/);
+await T.handle(menuSock, msg(ADMIN, '.runtime'));
+assert.match(menuSock.calls.at(-1).text, /Uptime/);
+await T.handle(menuSock, msg(ADMIN, '.menu'));
+assert.doesNotMatch(menuSock.calls.at(-1).text, /\.warn/);
+bot.resetGroup(J);
+ok('menu member/admin: pilihan per grup, akses member ditegakkan, admin tetap penuh');
 
 let s1 = mkSock();
 assert.equal(await run(s1, MEMBER, 'lihat https://evil.example/x'), true);

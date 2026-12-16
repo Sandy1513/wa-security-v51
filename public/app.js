@@ -314,6 +314,19 @@ function viewSecurity() {
 
 // ------------------------------------------------------------------ halaman: Groups
 const GROUP_TOGGLES = ['enabled', 'lockdown', 'antiSpam', 'antiFlood', 'antiLink', 'antiInvite', 'antiTagAll', 'antiBadword', 'autoDelete', 'autoWarn', 'autoKick', 'translateEnabled', 'stickerEnabled', 'stickerSound'];
+const MEMBER_MENU_OPTIONS = [
+  ['ping', '.ping — Cek koneksi'], ['runtime', '.runtime — Waktu aktif'], ['groupinfo', '.groupinfo — Info grup'],
+  ['listadmin', '.listadmin — Daftar admin'], ['tr', '.tr — Terjemahkan teks'], ['ytsearch', '.ytsearch — Cari video YouTube'],
+  ['s', '.s — Buat stiker'], ['ss', '.ss — Sound sticker'], ['toimg', '.toimg — Ubah stiker ke gambar'],
+];
+const ADMIN_MENU_OPTIONS = [
+  ...MEMBER_MENU_OPTIONS,
+  ['warn', '.warn — Beri peringatan'], ['warnings', '.warnings — Lihat peringatan'], ['unwarn', '.unwarn — Kurangi peringatan'],
+  ['kick', '.kick — Keluarkan anggota'], ['promote', '.promote — Jadikan admin'], ['demote', '.demote — Cabut admin'],
+  ['open', '.open — Buka grup'], ['close', '.close — Tutup grup'], ['tagall', '.tagall — Mention semua'],
+  ['hidetag', '.hidetag — Mention tersembunyi'], ['lockdown', '.lockdown — Aktifkan lockdown'],
+  ['unlockdown', '.unlockdown — Matikan lockdown'], ['setrule', '.setrule — Atur rule grup'],
+];
 function viewGroups() {
   const box = h('div');
   const el = h('div', {}, ...head('05', 'Groups', 'Grup yang dikenal bot. Ubah satu aturan untuk membuat override khusus grup; "Reset" mengembalikan ke aturan global.'), box);
@@ -323,9 +336,45 @@ function viewGroups() {
     const g = S.state.config;
     box.replaceChildren(...(list.length ? list.map((x) => {
       const ov = x.overrides, n = Object.keys(ov).length;
-      const body = h('div', { class: 'grid2' }, ...GROUP_TOGGLES.map((k) => toggleRow(LABEL[k][0], k in ov ? 'override grup' : 'mengikuti global', k in ov ? ov[k] : g[k], safe(async (i) => {
+      const toggles = h('div', { class: 'grid2' }, ...GROUP_TOGGLES.map((k) => toggleRow(LABEL[k][0], k in ov ? 'override grup' : 'mengikuti global', k in ov ? ov[k] : g[k], safe(async (i) => {
         try { await api('/api/group', { jid: x.jid, patch: { [k]: i.checked } }); toast(`${LABEL[k][0]}: ${i.checked ? 'ON' : 'OFF'}`); load(); } catch (e) { i.checked = !i.checked; throw e; }
       }))));
+      const welcomeEnabled = h('input', { class: 'intro-enabled', type: 'checkbox', checked: 'welcomeEnabled' in ov ? ov.welcomeEnabled : g.welcomeEnabled, 'aria-label': 'Aktifkan intro card otomatis' });
+      const welcomeMessage = h('textarea', { class: 'intro-template', rows: 6, maxlength: 1500, placeholder: 'Selamat datang {{mention}} di {{group}}! Silakan perkenalkan diri.', value: 'welcomeMessage' in ov ? ov.welcomeMessage : g.welcomeMessage });
+      const welcomeCard = h('div', { class: 'card welcome-card' },
+        h('div', { class: 'card-h' }, h('h2', {}, 'Intro card anggota baru')),
+        h('div', { class: 'card-b' },
+          h('div', { class: 'row welcome-toggle' }, h('label', { class: 'sw' }, welcomeEnabled, h('span')), h('div', {}, h('b', {}, 'Kirim otomatis saat member masuk'), h('small', {}, 'Atur khusus untuk grup ini'))),
+          h('div', { class: 'space-14' }),
+          h('div', { class: 'field' }, h('label', {}, 'Isi intro card'), welcomeMessage, h('small', {}, 'Bisa tempel beberapa baris. Placeholder: {{mention}} dan {{group}}. Maksimum 1.500 karakter.')),
+          h('div', { class: 'space-14' }),
+          h('button', { class: 'btn solid', onclick: safe(async () => {
+            await api('/api/group', { jid: x.jid, patch: { welcomeEnabled: welcomeEnabled.checked, welcomeMessage: welcomeMessage.value } });
+            toast('Intro card disimpan');
+            load();
+          }) }, 'Simpan intro card')));
+      const memberSelected = new Set('memberMenuCommands' in ov ? ov.memberMenuCommands : g.memberMenuCommands);
+      const adminSelected = new Set('adminMenuCommands' in ov ? ov.adminMenuCommands : g.adminMenuCommands);
+      const memberChoices = MEMBER_MENU_OPTIONS.map(([name, label]) => h('label', { class: 'command-option' },
+        h('input', { class: 'member-menu-choice', type: 'checkbox', value: name, checked: memberSelected.has(name) }), h('span', {}, label)));
+      const adminChoices = ADMIN_MENU_OPTIONS.map(([name, label]) => h('label', { class: 'command-option' },
+        h('input', { class: 'admin-menu-choice', type: 'checkbox', value: name, checked: adminSelected.has(name) }), h('span', {}, label)));
+      const menuCard = h('div', { class: 'card menu-settings-card' },
+        h('div', { class: 'card-h' }, h('h2', {}, 'Pilihan command menu')),
+        h('div', { class: 'card-b' },
+          h('p', { class: 'dim' }, 'Pilihan member juga membatasi command yang bisa dijalankan. Admin tetap punya akses penuh; pilihan admin hanya mengatur tampilan menu.'),
+          h('div', { class: 'menu-select-grid' },
+            h('section', {}, h('h3', {}, 'Menu member'), h('div', { class: 'command-options' }, ...memberChoices)),
+            h('section', {}, h('h3', {}, 'Menu admin'), h('div', { class: 'command-options' }, ...adminChoices))),
+          h('div', { class: 'space-14' }),
+          h('button', { class: 'btn solid', onclick: safe(async () => {
+            const memberMenuCommands = [...menuCard.querySelectorAll('.member-menu-choice:checked')].map((i) => i.value);
+            const adminMenuCommands = [...menuCard.querySelectorAll('.admin-menu-choice:checked')].map((i) => i.value);
+            await api('/api/group', { jid: x.jid, patch: { memberMenuCommands, adminMenuCommands } });
+            toast('Pilihan menu disimpan');
+            load();
+          }) }, 'Simpan pilihan menu')));
+      const body = h('div', {}, toggles, welcomeCard, menuCard);
       return h('div', { class: 'card' }, h('div', { class: 'card-h' },
         h('div', {}, h('b', {}, x.name || 'Grup tanpa nama'), h('div', { class: 'dim mono group-jid' }, x.jid)),
         h('div', { class: 'row' }, n ? tag(`${n} override`, true) : tag('global'), n ? h('button', { class: 'btn sm', onclick: safe(async () => { await api('/api/group/reset', { jid: x.jid }); toast('Dikembalikan ke global'); load(); }) }, 'Reset') : null,

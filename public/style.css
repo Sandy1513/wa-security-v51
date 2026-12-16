@@ -60,12 +60,20 @@ main { padding: 34px 40px 60px; min-width: 0; max-width: 1180px; width: 100%; }
 .btn.solid:hover { opacity: .88; }
 .btn.sm { padding: 3px 10px; font-size: 12px; }
 .btn:disabled { opacity: .4; cursor: default; }
-input[type=text], input[type=number], input[type=password], input[type=search], select {
+input[type=text], input[type=number], input[type=password], input[type=search], select, textarea {
   width: 100%; background: var(--bg); border: 1px solid var(--line2); border-radius: 4px; padding: 8px 10px; min-width: 0;
 }
-input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+textarea { color: var(--fg); font: inherit; resize: vertical; min-height: 150px; }
+input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
 .row { display: flex; gap: 10px; align-items: center; }
 .row.wrap { flex-wrap: wrap; }
+.welcome-toggle { align-items: center; }
+.welcome-toggle small { display: block; color: var(--dim); font-size: 12px; margin-top: 5px; }
+.menu-select-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 18px; }
+.menu-select-grid h3 { margin: 0 0 8px; font-size: 14px; }
+.command-options { display: grid; gap: 3px; max-height: 270px; overflow: auto; border: 1px solid var(--line); padding: 8px; }
+.command-option { display: flex; align-items: flex-start; gap: 8px; padding: 5px; font-size: 13px; cursor: pointer; }
+.command-option input { margin-top: 3px; flex: none; }
 .tag { display: inline-block; font: 11px var(--mono); letter-spacing: .06em; padding: 1px 7px; border: 1px solid var(--line2); border-radius: 3px; color: var(--mut); text-transform: uppercase; }
 .tag.on { background: var(--inv-bg); color: var(--inv-fg); border-color: var(--inv-bg); }
 .list > div { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 18px; border-bottom: 1px solid var(--line); }

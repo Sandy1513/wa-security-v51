@@ -58,6 +58,7 @@ const G = '120363222@g.us';
 assert.equal((await call('/api/group', { method: 'POST', body: { jid: G, patch: { antiLink: false } } })).status, 200);
 assert.equal((await call('/api/group', { method: 'POST', body: { jid: 'x', patch: {} } })).status, 400);
 assert.equal((await call('/api/group', { method: 'POST', body: { jid: G, patch: { translateApiKey: 'x' } } })).status, 400);
+assert.equal((await call('/api/group', { method: 'POST', body: { jid: G, patch: { welcomeEnabled: true } } })).status, 400);
 assert.equal((await call('/api/groups')).data[0].jid, G);
 const health = (await call('/api/health')).data;
 assert.equal(typeof health.ffmpeg, 'boolean');
@@ -193,9 +194,22 @@ ok('tampilan security: saklar tersimpan ke server, ambang ditolak, daftar domain
 await tabs('groups');
 await until(() => $('.card-h .tag'));
 assert.match($('.card').textContent, /120363222@g\.us/);
+$$('.btn.sm').find((b) => b.textContent === 'Atur').click();
+await until(() => $('.intro-template'));
+$('.intro-enabled').checked = true;
+$('.intro-template').value = 'Welcome {{mention}} to {{group}}!';
+$$('.btn').find((b) => b.textContent === 'Simpan intro card').click();
+await until(() => bot.__test.db.groups[G]?.welcomeEnabled);
+assert.equal(bot.__test.db.groups[G].welcomeMessage, 'Welcome {{mention}} to {{group}}!');
+assert.equal($('.intro-template').value, 'Welcome {{mention}} to {{group}}!', 'template tetap tampil setelah disimpan');
+$$('.member-menu-choice').find((i) => i.value === 'groupinfo').checked = false;
+$$('.admin-menu-choice').find((i) => i.value === 'warn').checked = false;
+$$('.btn').find((b) => b.textContent === 'Simpan pilihan menu').click();
+await until(() => bot.__test.db.groups[G]?.memberMenuCommands && !bot.__test.db.groups[G].memberMenuCommands.includes('groupinfo'));
+assert.ok(!bot.__test.db.groups[G].adminMenuCommands.includes('warn'), 'pilihan admin tersimpan');
 $$('.btn.sm').find((b) => b.textContent === 'Reset').click();
 await until(() => !bot.__test.db.groups[G]);
-ok('tampilan groups: daftar override, reset ke global');
+ok('tampilan groups: override, intro card, pilihan menu member/admin, reset ke global');
 
 // ---- batas login gagal (terakhir)
 let last;

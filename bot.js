@@ -85,6 +85,34 @@ async function metadata(j) {
   return md;
 }
 const gname = (j) => (j.endsWith('@g.us') ? mdCache.get(j)?.md.subject || db.names[j] || jidUser(j) : 'chat pribadi');
+async function welcomeNewMembers(s, j, participants) {
+  if (s !== sock || !j?.endsWith('@g.us') || !Array.isArray(participants)) return;
+  const c = cfg(j);
+  if (!c.welcomeEnabled) return;
+  const template = String(c.welcomeMessage || '').trim();
+  if (!template) {
+    log('Intro card aktif tanpa isi di ' + gname(j), 'welcome', 'warn');
+    return;
+  }
+  const botUsers = new Set([s.user?.id, s.user?.lid].filter(Boolean).map(jidUser));
+  const members = [...new Set(participants.map((p) => typeof p === 'string' ? p : p?.id)
+    .filter((p) => typeof p === 'string' && p.includes('@')))].filter((p) => !botUsers.has(jidUser(p)));
+  if (!members.length) return;
+  let groupName = gname(j);
+  try { groupName = (await metadata(j)).subject || groupName; }
+  catch (e) { log('Nama grup intro card gagal dibaca: ' + e.message, 'welcome', 'warn'); }
+  const mention = members.map((p) => '@' + jidUser(p)).join(' ');
+  const hasMention = /\{\{mention\}\}/.test(template);
+  let text = template.replace(/\{\{mention\}\}/g, mention).replace(/\{\{group\}\}/g, groupName);
+  if (!hasMention) text = mention + '\n' + text;
+  await s.sendMessage(j, { text, mentions: members });
+  log(`Intro card dikirim untuk ${members.length} anggota baru di ${groupName}`, 'welcome');
+}
+async function onGroupParticipantsUpdate(s, update = {}) {
+  const { id, action, participants = [] } = update || {};
+  if (id) mdCache.delete(id);
+  if (action === 'add') await welcomeNewMembers(s, id, participants);
+}
 /** Cocokkan terhadap id/lid/nomor telepon (grup dengan alamat LID). */
 async function isAdmin(j, ids) {
   const want = new Set([].concat(ids).filter(Boolean).map(jidUser));
@@ -296,44 +324,21 @@ async function musicCommand(s, m, j, t) {
 }
 
 // ------------------------------------------------------------------ perintah
-const MENU = `╭━━━〔 🛡️ WA SECURITY 〕━━━╮
-┃
-┃ 〔 STATUS & INFORMASI 〕
-┃  .ping
-┃  .runtime
-┃  .groupinfo
-┃  .listadmin
-┃
-┃ 〔 MODERASI GRUP 〕
-┃  .warn @user
-┃  .warnings @user
-┃  .unwarn @user
-┃  .kick @user
-┃  .promote @user
-┃  .demote @user
-┃
-┃ 〔 PENGATURAN GRUP 〕
-┃  .open
-┃  .close
-┃  .tagall
-┃  .hidetag
-┃  .lockdown
-┃  .unlockdown
-┃  .setrule antiLink on/off
-┃
-┃ 〔 TOOLS 〕
-┃  .tr id teks
-┃  .ytsearch kata kunci
-┃  .music (alias ytsearch)
-┃  .s (foto/video)
-┃  .s silent
-┃  .ss (sound sticker eksperimental)
-┃  .toimg (balas stiker)
-┃
-╰━━━━━━━━━━━━━━━━━━━━━━╯`;
+const MENU_USAGE = {
+  ping: '.ping', runtime: '.runtime', groupinfo: '.groupinfo', listadmin: '.listadmin',
+  tr: '.tr id teks', ytsearch: '.ytsearch kata kunci', s: '.s (foto/video)', ss: '.ss (sound sticker)', toimg: '.toimg (balas stiker)',
+  warn: '.warn @user', warnings: '.warnings @user', unwarn: '.unwarn @user', kick: '.kick @user',
+  promote: '.promote @user', demote: '.demote @user', open: '.open', close: '.close',
+  tagall: '.tagall', hidetag: '.hidetag', lockdown: '.lockdown', unlockdown: '.unlockdown', setrule: '.setrule antiLink on/off',
+};
+function menuText(commands, role) {
+  const lines = commands.filter((cmd) => MENU_USAGE[cmd]).map((cmd) => `┃  ${MENU_USAGE[cmd]}`);
+  return `╭━━━〔 🛡️ WA SECURITY · ${role.toUpperCase()} 〕━━━╮\n┃  .menu\n${lines.length ? lines.join('\n') : '┃  Belum ada command dipilih di dashboard.'}\n╰━━━━━━━━━━━━━━━━━━━━━━╯`;
+}
 const ADMIN_CMDS = ['warn', 'unwarn', 'warnings', 'kick', 'promote', 'demote', 'open', 'close', 'tagall', 'hidetag', 'lockdown', 'unlockdown', 'setrule'];
 const PRIVATE_OK = ['ping', 'menu', 'tr', 'ytsearch', 'music', 's', 'sticker', 'stiker', 'ss', 'stickersound', 'soundsticker', 'toimg'];
 const COMMANDS = new Set([...ADMIN_CMDS, ...PRIVATE_OK, 'runtime', 'groupinfo', 'listadmin']);
+const COMMAND_ALIASES = { music: 'ytsearch', sticker: 's', stiker: 's', stickersound: 'ss', soundsticker: 'ss' };
 
 async function handle(s, m) {
   const j = m.key.remoteJid;
@@ -347,19 +352,26 @@ async function handle(s, m) {
   if (group && (await guard(s, m, j, t))) return;
   if (!t.startsWith('.')) return;
   const [cmd, ...args] = t.slice(1).split(/\s+/);
+  const canonicalCmd = COMMAND_ALIASES[cmd] || cmd;
   const u = m.key.participant || j;
   if (!group && !PRIVATE_OK.includes(cmd)) return;
   trace('cmd', `.${cmd} oleh ${who} di ${gname(j)}`);
   const reply = (x, extra = {}) => s.sendMessage(j, { text: x, ...extra }, { quoted: m });
   const senderIds = [u, m.key.participantAlt];
-  if (group && ADMIN_CMDS.includes(cmd) && !(await isAdmin(j, senderIds).catch(() => false))) return reply('Perintah ini hanya untuk admin grup.');
+  const groupAdmin = group ? await isAdmin(j, senderIds).catch(() => false) : false;
+  if (group && canonicalCmd !== 'menu' && !groupAdmin && !cfg(j).memberMenuCommands.includes(canonicalCmd)) return reply('Perintah ini tidak tersedia untuk member di grup ini. Ketik .menu untuk melihat pilihan.');
+  if (group && ADMIN_CMDS.includes(canonicalCmd) && !groupAdmin) return reply('Perintah ini hanya untuk admin grup.');
   if (group && ['kick', 'promote', 'demote'].includes(cmd) && !(await isAdmin(j, botIds(s)).catch(() => false))) return reply('Bot harus menjadi admin grup.');
   const ci = m.message?.extendedTextMessage?.contextInfo;
   const target = ci?.participant || ci?.mentionedJid?.[0] || args[0]?.replace(/\D/g, '');
   const targetJid = target ? (String(target).includes('@') ? target : target + '@s.whatsapp.net') : null;
 
   switch (cmd) {
-    case 'menu': return reply(MENU);
+    case 'menu': {
+      const selected = groupAdmin ? cfg(j).adminMenuCommands : cfg(j).memberMenuCommands;
+      const visible = group ? selected : selected.filter((name) => PRIVATE_OK.includes(name));
+      return reply(menuText(visible, groupAdmin ? 'admin' : 'member'));
+    }
     case 'ping': return reply('Pong! ' + Date.now());
     case 'tr':
       try { return await translateCommand(s, m, j, t); } catch (e) {
@@ -433,7 +445,9 @@ async function start() {
     const s = (sock = B.default({ auth, version, logger: pino({ level: 'silent' }), browser: B.Browsers.ubuntu('Chrome') }));
     let asked = false;
     s.ev.on('creds.update', saveCreds);
-    s.ev.on('group-participants.update', ({ id }) => mdCache.delete(id));
+    s.ev.on('group-participants.update', (update) => {
+      onGroupParticipantsUpdate(s, update).catch((e) => log('Intro card gagal: ' + e.message, 'welcome', 'error'));
+    });
     s.ev.on('groups.update', (l) => l.forEach((g) => g.id && mdCache.delete(g.id)));
     s.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
       if (s !== sock) return;
@@ -487,14 +501,21 @@ const snapshot = () => ({
 });
 const groupList = () => [...new Set([...Object.keys(db.names), ...Object.keys(db.groups)])].filter((j) => j.endsWith('@g.us'))
   .map((jid) => ({ jid, name: db.names[jid] || '', overrides: db.groups[jid] || {} })).sort((a, b) => (a.name || a.jid).localeCompare(b.name || b.jid));
+function assertWelcomeConfig(c) {
+  if (c.welcomeEnabled && !String(c.welcomeMessage || '').trim()) throw Error('Isi intro card sebelum mengaktifkan sambutan otomatis.');
+}
 function updateFeatures(patch) {
-  Object.assign(db.features, validatePatch(patch, FEATURE_KEYS));
+  const validated = validatePatch(patch, FEATURE_KEYS);
+  assertWelcomeConfig({ ...DEFAULTS, ...db.features, ...validated });
+  Object.assign(db.features, validated);
   save();
   return { ok: true, config: publicConfig() };
 }
 function updateGroup(jid, patch) {
   if (!jid || !/^\d+(-\d+)?@g\.us$/.test(jid)) throw Error('JID grup tidak valid');
-  db.groups[jid] = { ...(db.groups[jid] || {}), ...validatePatch(patch, GROUP_KEYS) }; // simpan HANYA override
+  const next = { ...(db.groups[jid] || {}), ...validatePatch(patch, GROUP_KEYS) };
+  assertWelcomeConfig({ ...DEFAULTS, ...db.features, ...next });
+  db.groups[jid] = next; // simpan HANYA override
   save();
   return { ok: true, overrides: db.groups[jid] };
 }
@@ -543,7 +564,7 @@ module.exports = {
   snapshot, groupList, pair, logout, resume, updateGroup, resetGroup, updateFeatures, backup, console: con,
   state, GROUP_KEYS, SCHEMA,
   __test: {
-    handle, guard, cfg, windows, translateCommand, trCache, musicCool,
+    handle, guard, cfg, windows, translateCommand, trCache, musicCool, onGroupParticipantsUpdate,
     setMusicSearch: (fn) => { musicSearch = fn; },
     get db() { return db; },
     setSock: (x) => { sock = x; },
