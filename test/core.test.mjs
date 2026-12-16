@@ -107,7 +107,16 @@ T.windows.clear();
 let fl = false;
 for (let i = 0; i < 6; i++) fl = await run(mkSock(), MEMBER, 'pesan ' + i);
 assert.equal(fl, true, 'flood 6 pesan/8 detik');
-ok('anti-spam & anti-flood');
+T.windows.clear();
+const busyGroup = mkSock();
+for (let i = 0; i < 5; i++) assert.equal(await run(busyGroup, MEMBER, 'chat ramai ' + i), false);
+await T.handle(busyGroup, msg(MEMBER, '.menu'));
+assert.ok(busyGroup.calls.some((c) => c.text?.includes('WA SECURITY')), 'command tetap berjalan setelah lima pesan biasa');
+T.windows.clear();
+let commandFlood = false;
+for (let i = 0; i < 6; i++) commandFlood = await run(busyGroup, MEMBER, '.ping');
+assert.equal(commandFlood, true, 'spam command tetap dibatasi terpisah dari chat biasa');
+ok('anti-spam & anti-flood: chat aktif tidak memblokir command, flood tetap dibatasi');
 
 // ---- handle() aman saat koneksi putus (review #14)
 T.setSock(null);

@@ -150,6 +150,8 @@ async function guard(s, m, j, t) {
   const u = m.key.participant || '';
   const id = j + '|' + jidUser(u);
   const now = Date.now();
+  const commandName = t.startsWith('.') ? t.slice(1).trim().split(/\s+/, 1)[0] : '';
+  const isCommand = COMMANDS.has(commandName);
   if (!c.enabled || !u || (await isAdmin(j, [u, m.key.participantAlt]).catch(() => false)) || db.whitelist.includes(jidUser(u))) return false;
   if (db.blacklist.includes(jidUser(u))) {
     await moderate(s, m, j, 'Blacklist', c);
@@ -158,7 +160,7 @@ async function guard(s, m, j, t) {
   const arr = (windows.get(id) || []).filter((x) => now - x.t < 30000);
   const mm = m.message || {};
   const media = mm.stickerMessage ? 'sticker' : mm.imageMessage ? 'image' : mm.videoMessage ? 'video' : mm.audioMessage || mm.pttMessage ? 'audio' : mm.documentMessage ? 'document' : null;
-  arr.push({ t: now, text: t, media });
+  arr.push({ t: now, text: t, media, command: isCommand });
   windows.set(id, arr);
   const count = (type) => arr.filter((x) => x.media === type).length;
   const links = t.match(/https?:\/\/\S+|www\.\S+/gi) || [];
@@ -168,8 +170,8 @@ async function guard(s, m, j, t) {
   else if (c.antiInvite && /chat\.whatsapp\.com\//i.test(t)) why = 'Invite link';
   else if (c.antiLink && links.length && !allowed && !/^\.tt(asli)?\s/i.test(t)) why = 'Link';
   else if (c.antiTagAll && (mm.extendedTextMessage?.contextInfo?.mentionedJid || []).length >= Math.max(5, Math.floor(((await metadata(j).catch(() => null))?.participants.length || 0) * 0.5))) why = 'Tag all';
-  else if (c.antiFlood && arr.filter((x) => now - x.t < 8000).length >= 6) why = 'Flood';
-  else if (c.antiSpam && t && arr.filter((x) => x.text === t).length >= 3) why = 'Spam';
+  else if (c.antiFlood && arr.filter((x) => !!x.command === isCommand && now - x.t < 8000).length >= 6) why = 'Flood';
+  else if (c.antiSpam && !isCommand && t && arr.filter((x) => !x.command && x.text === t).length >= 3) why = 'Spam';
   else if (c.antiStickerSpam && mm.stickerMessage && count('sticker') >= 4) why = 'Sticker spam';
   else if (c.antiImageSpam && mm.imageMessage && count('image') >= 4) why = 'Image spam';
   else if (c.antiVideoSpam && mm.videoMessage && count('video') >= 3) why = 'Video spam';
@@ -331,6 +333,7 @@ const MENU = `╭━━━〔 🛡️ WA SECURITY 〕━━━╮
 ╰━━━━━━━━━━━━━━━━━━━━━━╯`;
 const ADMIN_CMDS = ['warn', 'unwarn', 'warnings', 'kick', 'promote', 'demote', 'open', 'close', 'tagall', 'hidetag', 'lockdown', 'unlockdown', 'setrule'];
 const PRIVATE_OK = ['ping', 'menu', 'tr', 'ytsearch', 'music', 's', 'sticker', 'stiker', 'ss', 'stickersound', 'soundsticker', 'toimg'];
+const COMMANDS = new Set([...ADMIN_CMDS, ...PRIVATE_OK, 'runtime', 'groupinfo', 'listadmin']);
 
 async function handle(s, m) {
   const j = m.key.remoteJid;

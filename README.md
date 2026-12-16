@@ -30,6 +30,8 @@ Jangan hapus `data/session` saat update. Cadangkan seluruh folder `data` sebelum
 ## Perintah
 `.menu .ping .runtime .groupinfo .listadmin .warn .warnings .unwarn .kick .promote .demote .open .close .tagall .hidetag .lockdown .unlockdown .setrule .tr .ytsearch .music .s .s full .s silent .ss .toimg`
 
+Command yang dikenali tidak dihitung sebagai spam chat biasa, tetapi anti-flood tetap membatasi enam command dari pengguna yang sama dalam delapan detik.
+
 ### YouTube search
 
 Perintah: **`.ytsearch <kata kunci>`**
