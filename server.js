@@ -3,6 +3,8 @@ const express = require('express');
 const path = require('path');
 const crypto = require('crypto');
 const bot = require('./bot');
+const customFonts = require('./lib/custom-fonts.cjs');
+const { TEXT_STICKER_FONTS } = require('./lib/schema');
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -71,6 +73,19 @@ const wrap = (fn) => async (req, res) => {
 // ---- status & konfigurasi
 app.get('/api/state', (req, res) => res.json(bot.snapshot()));
 app.get('/api/groups', (req, res) => res.json(bot.groupList()));
+app.get('/api/fonts', (req, res) => res.json([
+  ...TEXT_STICKER_FONTS.filter((font) => !font.startsWith('custom:')).map((font) => ({ id: font, name: font, custom: false })),
+  ...customFonts.list().map(({ id, name }) => ({ id, name, custom: true })),
+]));
+app.post('/api/fonts', express.raw({ type: 'application/octet-stream', limit: customFonts.MAX_FONT_BYTES }), (req, res) => {
+  try {
+    const font = customFonts.add(req.body, req.query.name);
+    if (!TEXT_STICKER_FONTS.includes(font.id)) TEXT_STICKER_FONTS.push(font.id);
+    res.status(201).json({ id: font.id, name: font.name });
+  } catch (error) {
+    res.status(error.statusCode || 400).json({ error: error.message || 'Font gagal diunggah.' });
+  }
+});
 app.get('/api/health', async (req, res) => {
   const { checkFfmpeg } = await import('./sticker/media.mjs');
   const ff = await checkFfmpeg();
@@ -78,9 +93,9 @@ app.get('/api/health', async (req, res) => {
 });
 app.post('/api/pair', wrap((req) => bot.pair(req.body.number)));
 app.post('/api/logout', wrap(() => bot.logout()));
-app.post('/api/group', wrap((req) => bot.updateGroup(req.body.jid, req.body.patch)));
-app.post('/api/group/reset', wrap((req) => bot.resetGroup(req.body.jid)));
-app.post('/api/features', wrap((req) => bot.updateFeatures(req.body.patch)));
+app.post('/api/group', wrap(async (req) => { const result = bot.updateGroup(req.body.jid, req.body.patch); await bot.flush(); return result; }));
+app.post('/api/group/reset', wrap(async (req) => { const result = bot.resetGroup(req.body.jid); await bot.flush(); return result; }));
+app.post('/api/features', wrap(async (req) => { const result = bot.updateFeatures(req.body.patch); await bot.flush(); return result; }));
 app.get('/api/backup', (req, res) => {
   res.setHeader('Content-Type', 'application/json');
   res.setHeader('Content-Disposition', 'attachment; filename="wa-security-backup.json"');

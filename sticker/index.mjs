@@ -130,6 +130,7 @@ async function textSticker(x) {
     backgroundColor: c.stickerTextBackgroundColor,
     textColor: c.stickerTextColor,
     fontSize: c.stickerTextFontSize,
+    align: c.stickerTextAlign,
     quality: c.stickerQuality,
     maxKB: c.stickerMaxKB,
     pack: c.stickerPack,

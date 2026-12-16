@@ -30,6 +30,8 @@ assert.throws(() => validatePatch({ prefix: 'abc' }, GROUP_KEYS), /simbol tanpa 
 assert.deepEqual(validatePatch({ warningMessage: 'Awas {{mention}}' }), { warningMessage: 'Awas {{mention}}' });
 assert.throws(() => validatePatch({ warningMessage: 12 }), /harus teks/);
 assert.deepEqual(validatePatch({ stickerTextFont: 'Monaspace Neon' }), { stickerTextFont: 'Monaspace Neon' });
+assert.deepEqual(validatePatch({ stickerTextAlign: 'right' }), { stickerTextAlign: 'right' });
+assert.throws(() => validatePatch({ stickerTextAlign: 'middle' }), /pilihan tidak dikenal/);
 assert.deepEqual(validatePatch({ stickerTextFont: 'Georgia', stickerTextBackgroundColor: '#12aBcF', stickerTextFontSize: 64 }).stickerTextFontSize, 64);
 assert.throws(() => validatePatch({ stickerTextFont: 'Unknown Font' }), /pilihan tidak dikenal/);
 assert.throws(() => validatePatch({ stickerTextColor: 'red' }), /#RRGGBB/);
@@ -354,6 +356,18 @@ c.bump('c'); c.bump('b');
 assert.deepEqual(c.series(3).at(-1), { c: 1, b: 1 });
 ok('console: ring terbatas, since, seri per menit');
 
+assert.equal(await T.rememberPairingNumber('+62 812-3456-7890'), '6281234567890');
+assert.equal(bot.snapshot().phoneNumber, '6281234567890');
+bot.updateFeatures({ threshold: 7 });
+await assert.rejects(T.rememberPairingNumber('nomor tidak valid'), /Nomor tidak valid/);
+await bot.flush();
+const savedState = await createStore(tmp, {});
+assert.equal(savedState.state.phoneNumber, '6281234567890', 'nomor pairing tetap ada di SQLite setelah proses dibuat ulang');
+assert.equal(savedState.state.features.threshold, 7, 'pengaturan dashboard juga tetap ada di SQLite');
+savedState.close();
+ok('nomor pairing disimpan permanen bersama pengaturan di SQLite');
+
+await bot.flush();
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`\nSemua ${n} kelompok uji inti lulus.`);
 process.exit(0);

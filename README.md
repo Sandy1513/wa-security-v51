@@ -1,85 +1,141 @@
 # WA Security 5.1
 
-Bot keamanan grup WhatsApp (Node.js 20.19+, Baileys, SQLite via sql.js) dengan dashboard owner-only monokrom dan console langsung.
+Bot moderasi dan utilitas grup WhatsApp dengan dashboard responsif owner-only. Menggunakan Node.js 20.19+, SQLite (`sql.js`), Baileys, dan FFmpeg.
 
-## Menjalankan
-1. Pasang Node.js ≥ 20.19 dan **FFmpeg** (harus terlihat oleh proses Node; encoder `libwebp` dan `libopus`).
-   - Linux: `sudo pacman -S ffmpeg` / `sudo apt install ffmpeg` · Windows: `winget install Gyan.FFmpeg` (buka terminal baru) atau set `FFMPEG_PATH`.
-2. `cp .env.example .env`, isi `DASH_PASSWORD` (panjang & unik). Atau set sebagai environment variable platform (Homedroid: Build `npm install`, Start `npm start`).
-3. `npm install` → `npm run check` → `npm test` → `npm start`.
-4. Buka dashboard (port dari log/platform). Login: username bebas, password = `DASH_PASSWORD`.
-5. Halaman **WhatsApp** → masukkan nomor dengan kode negara → **Pairing** → masukkan kode di WhatsApp > Perangkat tertaut. Jadikan bot **admin grup**.
+## Isi
 
-Jangan hapus `data/session` saat update. Cadangkan seluruh folder `data` sebelum upgrade. Database baru dibuat di `data/wa-security.sqlite`; `db.json` lama hanya diarsipkan ke `data/backups`, tidak dimigrasikan.
+- [Instalasi dan pairing](#instalasi-dan-pairing)
+- [Penyimpanan dan deployment](#penyimpanan-dan-deployment)
+- [Dashboard](#dashboard)
+- [Cara menggunakan fitur](#cara-menggunakan-fitur)
+- [Kredit dan atribusi](#kredit-dan-atribusi)
+- [Batasan](#batasan)
+
+## Instalasi dan pairing
+
+1. Pasang Node.js ≥ 20.19 dan FFmpeg yang menyertakan encoder `libwebp` serta `libopus`.
+   - Linux: `sudo apt install ffmpeg` atau gunakan package manager distribusi.
+   - Windows: `winget install Gyan.FFmpeg`; bila diperlukan, atur `FFMPEG_PATH`.
+2. Salin `.env.example` menjadi `.env`, lalu isi `DASH_PASSWORD` dengan password panjang dan unik.
+3. Jalankan `npm install`, `npm run check`, `npm test`, lalu `npm start`.
+4. Buka alamat dashboard dari log aplikasi dan login dengan username bebas serta password `DASH_PASSWORD`.
+5. Buka **WhatsApp**, masukkan nomor dengan kode negara, lalu tekan **Pairing**. Masukkan kode yang tampil ke WhatsApp melalui **Perangkat tertaut → Tautkan dengan nomor telepon**. Jadikan bot admin grup agar dapat melakukan tindakan moderasi.
+
+## Penyimpanan dan deployment
+
+Pengaturan dashboard dan nomor pairing disimpan di `wa-security.sqlite`. Kredensial login WhatsApp disimpan di `session/`, sedangkan font yang diunggah disimpan di `fonts/`. Semuanya berada di `data/` secara default atau di lokasi `WA_DATA_DIR`.
+
+Untuk deployment, pasang **persistent volume/disk** dan arahkan `WA_DATA_DIR` ke lokasi mount, misalnya `/data`. Pertahankan volume yang sama saat aplikasi di-deploy ulang. Tanpa volume persisten, filesystem container sementara dapat menghapus database dan sesi; SQLite saja tidak dapat mencegah kehilangan data. Contoh pengaturan ada di `.env.example`.
+
+Dashboard mengisi kembali nomor yang tersimpan. Unduhan backup dashboard mencakup pengaturan dan nomor, tetapi **tidak** mencakup kredensial sesi WhatsApp. Untuk mempertahankan login, simpan seluruh folder data, termasuk `session/`. `db.json` lama hanya diarsipkan ke `backups/` dan tidak dimigrasikan otomatis.
 
 ## Dashboard
+
 | Halaman | Fungsi |
 |---|---|
-| Overview | tile ringkas, grafik 60 menit (diperiksa vs ditindak), status mesin, console mini, tindakan moderasi terbaru |
-| Console | aktivitas bot langsung: tag `msg` `cmd` `mod` `stk` `conn` `tr` `sys` `err`; filter, cari, jeda, auto-scroll, bersihkan, unduh `.log` |
-| WhatsApp | status, pairing dengan kode, logout |
-| Security | saklar aturan global, ambang peringatan, domain diizinkan, kata terlarang |
-| Groups | override per grup (reset ke global) |
-| Translate / Stickers | pengaturan fitur |
-| Settings | tema, backup (tanpa API key), pemeriksaan Node/FFmpeg/memori |
+| **Overview** | Status WhatsApp, ringkasan moderasi, grafik aktivitas, dan tindakan terbaru. |
+| **Console** | Aktivitas langsung; tersedia filter, pencarian, jeda, auto-scroll, bersihkan, dan unduh log. |
+| **WhatsApp** | Pairing, nomor tersimpan, status koneksi, dan logout. |
+| **Security** | Aturan moderasi, ambang warning, pengumuman warning, domain dan kata terlarang. |
+| **Groups** | Prefix, intro card, menu member/admin, serta override aturan per grup. |
+| **Translate** | Bahasa target dan URL/API key layanan cadangan. |
+| **Stickers** | Batas media, kualitas, font, tata letak teks, warna, dan identitas pack. |
+| **Settings** | Tema, unduhan backup konfigurasi, dan pemeriksaan Node.js/FFmpeg/memori. |
 
-**Console**: baris `msg` hanya memuat grup, pengirim, jenis, dan jumlah huruf. Isi pesan baru ditampilkan jika Anda mengaktifkan "tampilkan isi pesan" (peringatan privasi). Console hidup di memori (1000 baris terakhir); hanya log penting (moderasi/koneksi/error) yang disimpan ke database.
+Perubahan konfigurasi diperbarui otomatis di dashboard (polling sekitar 4 detik). Jika halaman sedang diedit, dashboard menahan refresh agar input tidak hilang; gunakan tombol **Muat perubahan** setelah selesai. Navigasi, formulir, dan pengaturan stiker menyesuaikan ukuran layar.
 
-**Keamanan dashboard**: HTTP Basic + perbandingan waktu-konstan, batas percobaan gagal per IP, batas permintaan, cek Origin untuk request mutasi, CSP `default-src 'none'` tanpa skrip/gaya inline, semua teks dipasang sebagai teks. Dashboard HTTP biasa tidak terenkripsi: akses lewat HTTPS dari platform/reverse proxy (`TRUST_PROXY=1`).
+Console hanya menampilkan metadata pesan secara default. Aktifkan **tampilkan isi pesan** hanya saat debugging karena isi chat kemudian terlihat di dashboard dan log. Console menyimpan 1.000 baris terakhir di memori; log penting disimpan di database.
 
-## Perintah
-`.menu .ping .runtime .groupinfo .listadmin .link .warn .warnings .unwarn .kick .promote .demote .open .close .tagall .hidetag .lockdown .unlockdown .setrule .tr .translate .ytsearch .music .s .s full .s silent .ss .toimg .brat`
+**Keamanan:** dashboard memakai HTTP Basic, pembatasan percobaan login, cek Origin untuk perubahan, dan CSP ketat. Jangan publikasikan dashboard lewat HTTP biasa; gunakan HTTPS melalui platform atau reverse proxy (`TRUST_PROXY=1` jika sesuai).
 
-`.link` hanya dapat dipakai admin grup dan membalas tautan undangan grup tempat command dikirim. Bot harus menjadi admin grup.
+## Cara menggunakan fitur
 
-### Pengumuman peringatan
+### Moderasi dan warning
 
-Di dashboard **Security → Pengumuman peringatan**, atur teks yang dikirim untuk pelanggaran otomatis dan command `.warn`. Placeholder yang tersedia: `{{mention}}`, `{{reason}}`, `{{count}}`, `{{threshold}}`, dan `{{group}}`. Kosongkan teks untuk kembali ke format bawaan.
+Atur saklar perlindungan dan ambang di **Security**. Bot dapat menangani spam, flood, tautan, undangan grup, tag-all, media berulang, dan kata terlarang. Pengecualian dan tindakan dapat berbeda per grup melalui **Groups → Atur**.
 
-Command yang dikenali tidak dihitung sebagai spam chat biasa, tetapi anti-flood tetap membatasi enam command dari pengguna yang sama dalam delapan detik.
+Di **Security → Pengumuman peringatan**, simpan template untuk warning otomatis maupun command `.warn`. Placeholder:
 
-### Translate
+| Placeholder | Isi |
+|---|---|
+| `{{mention}}` | Anggota yang diperingatkan |
+| `{{reason}}` | Alasan moderasi |
+| `{{count}}` | Jumlah warning anggota |
+| `{{threshold}}` | Batas warning sebelum auto-kick |
+| `{{group}}` | Nama grup |
 
-Gunakan `.tr [kode_bahasa_target] teks` atau alias `.translate`; jika tidak ada teks, balas pesan dengan `.tr [kode_bahasa_target]`. Bahasa sumber dideteksi otomatis dan target tanpa kode memakai pilihan default di dashboard. Terjemahan menggunakan client `h56-translator` dari [HASYIM56/bot-translator](https://github.com/HASYIM56/bot-translator) sebagai layanan utama. Jika layanan utamanya gagal, bot mencoba URL cadangan yang diatur pada dashboard (default MyMemory dengan parameter autodetect). Jika keduanya gagal, bot membalas dengan pesan error.
+Kosongkan template untuk kembali ke teks bawaan. Perintah yang dikenali tidak dihitung sebagai spam chat biasa, tetapi anti-flood tetap membatasi command berulang.
 
-Setelah `.s` atau `.ss` berhasil membuat stiker dari foto/video, bot mencoba menghapus pesan media aslinya. Penghapusan di grup memerlukan bot sebagai admin; jika gagal, bot memberi tahu di chat. Mode `.ss video` tidak menghapus media karena hasilnya tetap video.
+### Command grup dan menu peran
 
-### YouTube search
+Kirim `.menu` untuk melihat command yang tersedia. Default prefix adalah titik (`.`); prefix dapat diatur per grup melalui **Groups → Atur → Prefix command grup** (1–4 simbol). Chat pribadi tetap memakai titik.
 
-Perintah: **`.ytsearch <kata kunci>`**
-Alias: **`.music <kata kunci>`**
-Contoh: `.ytsearch Daft Punk Get Lucky`
+| Command | Penggunaan |
+|---|---|
+| `.ping`, `.runtime` | Cek respons dan waktu aktif bot |
+| `.groupinfo`, `.listadmin` | Lihat info grup dan daftar admin |
+| `.link` | Admin grup meminta tautan undangan; bot juga harus admin |
+| `.warn @anggota`, `.warnings @anggota`, `.unwarn @anggota` | Tambah, lihat, atau kurangi warning; target juga dapat dipilih dengan membalas pesannya |
+| `.kick @anggota`, `.promote @anggota`, `.demote @anggota` | Keluarkan anggota, jadikan admin, atau cabut status admin |
+| `.open`, `.close` | Buka/tutup pengiriman pesan grup |
+| `.tagall [pesan]`, `.hidetag [pesan]` | Mention semua anggota, terlihat atau tersembunyi |
+| `.lockdown`, `.unlockdown` | Aktifkan atau matikan lockdown |
+| `.setrule <rule> on\|off` | Ubah aturan grup, misalnya `.setrule antiLink off` |
 
-Cara kerja:
-1. Bot mengirim kata kunci ke `youtube-search-api` untuk mencari video YouTube (tidak memerlukan API key).
-2. Bot hanya mengambil hasil bertipe video, memvalidasi ID video, lalu membalas maksimal lima judul, kanal, durasi, dan tautan YouTube.
-3. Perintah tersedia di grup dan chat pribadi. Batas kata kunci 100 karakter dan cooldown tiga detik per pengguna membantu mencegah kueri berulang.
-
-Bot hanya membagikan metadata dan tautan; bot tidak mengunduh atau mengirim audio. Jika YouTube atau layanan pencarian gagal, bot memberi tahu pengguna dan mencatat error. Perubahan pada halaman pencarian YouTube dapat memengaruhi layanan pihak ketiga tersebut.
+Perintah admin memerlukan hak admin grup. Di **Groups → Atur → Pilihan command menu**, pilih daftar yang ditampilkan kepada member dan admin. Daftar member juga membatasi akses member; pengaturan menu admin hanya menyaring tampilan, bukan mengurangi hak admin.
 
 ### Intro card anggota baru
 
-Di dashboard buka **Groups → Atur** pada grup yang diinginkan. Tempel teks intro card, aktifkan **Kirim otomatis saat member masuk**, lalu pilih **Simpan intro card**. Fitur ini nonaktif secara default. Join yang datang berdekatan digabung selama jeda satu detik menjadi satu intro card yang men-tag semua anggota baru.
+1. Buka **Groups → Atur** pada grup.
+2. Isi teks intro card, aktifkan **Kirim otomatis saat member masuk**, lalu simpan.
+3. Gunakan `{{mention}}` untuk mention anggota baru dan `{{group}}` untuk nama grup. Jika placeholder mention tidak ditulis, mention ditambahkan otomatis.
 
-Gunakan `{{mention}}` untuk menandai anggota baru dan `{{group}}` untuk menyisipkan nama grup. Jika `{{mention}}` tidak dicantumkan, bot otomatis menambahkan mention di awal pesan. Batas isi 1.500 karakter.
+Fitur nonaktif secara default; isi maksimal 1.500 karakter. Beberapa event join yang datang berdekatan digabung selama jeda satu detik menjadi **satu card** yang mention semua anggota baru.
 
-### Menu member dan admin
+### Terjemahan
 
-Perintah `.menu` otomatis menampilkan menu sesuai peran di grup. Di **Groups → Atur → Pilihan command menu**, pilih command yang ingin ditampilkan untuk member dan admin. Pilihan member juga membatasi akses command; pilihan admin hanya mengatur tampilan, admin tetap memiliki akses penuh. Secara default menu member tidak menampilkan command warning atau pengaturan grup.
+Kirim `.tr [kode_bahasa_target] teks` atau `.translate [kode_bahasa_target] teks`. Untuk menerjemahkan pesan yang dikutip, balas pesannya dengan `.tr [kode_bahasa_target]`. Tanpa kode target, bot memakai bahasa default dashboard; bahasa sumber dideteksi otomatis.
 
-### Stiker teks
+Layanan utama menggunakan client `h56-translator`. Jika gagal, bot mencoba URL cadangan yang diatur di **Translate** (default MyMemory). Jika kedua layanan gagal, bot mengirim pesan error.
 
-Kirim `.brat <teks>` untuk membuat stiker teks statis, misalnya `.brat semangat terus!`. Di dashboard **Stickers**, Anda dapat mengaktifkan fitur serta mengatur font, ukuran tulisan, warna tulisan, dan warna latar; pengaturan gaya berlaku untuk semua stiker teks. Font bawaan adalah Monaspace Neon v1.400 dari [GitHub Next](https://github.com/githubnext/monaspace/releases/tag/v1.400), dibundel bersama bot. Stiker teks menggunakan metadata pack yang sama dengan stiker biasa dan mendukung maksimal 240 karakter. Monaspace didistribusikan di bawah SIL Open Font License 1.1; salinan lisensi ada di `sticker/fonts/OFL.txt`.
+### Pencarian YouTube
 
-### Prefix command per grup
+Gunakan `.ytsearch <kata kunci>` atau alias `.music <kata kunci>`. Contoh: `.ytsearch Daft Punk Get Lucky`. Bot membalas maksimal lima hasil video dengan judul, kanal, durasi, dan tautan. Tersedia di grup maupun chat pribadi; tidak memerlukan API key, dan bot **tidak** mengunduh atau mengirim audio.
 
-Di **Groups → Atur → Prefix command grup**, isi prefix 1–4 simbol tanpa spasi lalu simpan. Default-nya `.`; misalnya prefix `!` membuat command grup menjadi `!menu`, `!ping`, dan seterusnya. Prefix ini hanya berlaku di grup tersebut; chat pribadi tetap menggunakan `.`. Gunakan **Reset** pada grup untuk kembali ke prefix default.
+### Stiker
+
+| Command | Penggunaan |
+|---|---|
+| `.s` | Buat stiker dari foto atau video; balas media dengan command ini atau kirim media bercaption `.s`. |
+| `.s full` | Buat stiker tanpa memotong rasio gambar. |
+| `.s silent` | Buat stiker tanpa voice note tambahan dari video. |
+| `.ss` | Buat sound sticker; format ini eksperimental. |
+| `.toimg` | Balas stiker dengan command ini untuk mengubahnya menjadi gambar. |
+| `.brat <teks>` | Buat stiker teks, misalnya `.brat semangat terus!` (maksimal 240 karakter). |
+
+Di **Stickers**, atur durasi/FPS/kualitas media, aktifkan fitur, serta sesuaikan font, ukuran, warna latar/tulisan, identitas pack, dan perataan **semua baris** ke kiri, tengah, atau kanan. Untuk font sendiri, unggah file **TTF/OTF hingga 5 MB**, pilih font tersebut, lalu tekan **Simpan tampilan teks**. Font disimpan di `WA_DATA_DIR/fonts`; cadangkan folder ini juga.
+
+Setelah `.s` berhasil memproses foto/video, bot mencoba menghapus media sumber. Penghapusan di grup memerlukan bot sebagai admin. `.ss` dapat mengirim fallback stiker dan voice note jika format sound sticker tidak didukung.
+
+## Kredit dan atribusi
+
+| Fitur/aset | Kredit |
+|---|---|
+| Layanan terjemahan utama | [`HASYIM56/bot-translator`](https://github.com/HASYIM56/bot-translator) melalui client `h56-translator`; MyMemory menjadi layanan cadangan. |
+| Referensi stiker teks | [`Nantarachma/wa-sticker-bot`](https://github.com/Nantarachma/wa-sticker-bot) sebagai referensi fitur stiker teks yang dapat dikustomisasi. |
+| Font Monaspace Neon | [`githubnext/monaspace`](https://github.com/githubnext/monaspace), v1.400. Font dibundel di bawah SIL Open Font License 1.1; teks lisensi ada di `sticker/fonts/OFL.txt`. |
+| Koneksi WhatsApp | [WhiskeySockets/Baileys](https://github.com/WhiskeySockets/Baileys). |
+| Konversi media | [FFmpeg](https://github.com/FFmpeg/FFmpeg). |
+| Penyimpanan SQLite | [sql.js](https://github.com/sql-js/sql.js). |
+
+Baris “referensi” menyebut inspirasi, bukan klaim kepemilikan atas repo tersebut. Integrasi, dashboard, moderasi, batching intro card, upload font, dan penyimpanan nomor dikembangkan dalam repo WA Security ini. Pastikan Anda memiliki hak untuk memakai font yang diunggah.
 
 ## Batasan
-- `.ss` (sound sticker) memakai format WhatsApp yang belum resmi; bila gagal otomatis mengirim stiker + voice note. Uji dahulu di grup percobaan.
-- Raid protection belum diimplementasikan (saklar dinonaktifkan di dashboard).
-- Blacklist domain bukan antivirus. Downloader dan AI tidak disertakan.
-- Baileys dipin ke `7.0.0-rc14` (rilis kandidat, dengan `package-lock.json`). Tinjau versi terbaru dan catatan keamanannya sebelum dipakai publik.
-- Basis data masih satu dokumen JSON di SQLite (penulisan ditunda); belum dipecah per tabel.
 
-Lihat `CHANGELOG-5.1.md` untuk daftar perbaikan dan status tiap temuan review.
+- `.ss` memakai format WhatsApp yang belum resmi; uji di grup percobaan.
+- Raid protection belum diimplementasikan dan saklarnya dinonaktifkan.
+- Blacklist domain bukan antivirus; downloader dan AI tidak disertakan.
+- Baileys dipin ke `7.0.0-rc14`; tinjau catatan versi dan keamanannya sebelum dipakai publik.
+- Isi SQLite disimpan sebagai satu payload aplikasi, belum dipecah menjadi tabel per fitur.
+
+Lihat [CHANGELOG-5.1.md](./CHANGELOG-5.1.md) untuk catatan perubahan.

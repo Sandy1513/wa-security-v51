@@ -278,14 +278,26 @@ function viewConsole() {
 // ------------------------------------------------------------------ halaman: WhatsApp
 function viewWhatsapp() {
   const box = h('div');
-  const number = h('input', { type: 'text', inputmode: 'numeric', placeholder: '6281234567890 (dengan kode negara)' });
+  let numberEdited = false;
+  const number = h('input', { type: 'text', inputmode: 'numeric', value: S.state?.phoneNumber || '', placeholder: '6281234567890 (dengan kode negara)' });
+  number.addEventListener('input', () => { numberEdited = true; });
+  const numberField = h('div', { class: 'field pair-number-field' },
+    h('label', {}, 'Nomor WhatsApp'), number,
+    h('small', {}, 'Tersimpan di database. Agar bertahan saat redeploy, gunakan volume persisten untuk WA_DATA_DIR.'));
   const paint = () => {
     const st = S.state;
     if (!st) return;
+    if (!numberEdited) number.value = st.phoneNumber || '';
     box.replaceChildren(
       h('div', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', {}, 'Status koneksi'), tag(st.status, st.status === 'terhubung')),
         st.code ? h('div', { class: 'card-b' }, h('div', { class: 'mut' }, 'Masukkan kode ini di WhatsApp → Perangkat tertaut → Tautkan dengan nomor telepon:'), h('div', { class: 'code mono' }, st.code)) : null,
-        h('div', { class: 'card-b row wrap' }, number, h('button', { class: 'btn solid no-shrink', onclick: safe(async () => { await api('/api/pair', { number: number.value }); toast('Meminta kode pairing…'); }) }, 'Pairing'),
+        h('div', { class: 'card-b row wrap' }, numberField, h('button', { class: 'btn solid no-shrink', onclick: safe(async () => {
+          const entered = number.value;
+          await api('/api/pair', { number: entered });
+          number.value = entered.replace(/\D/g, '');
+          numberEdited = false;
+          toast('Meminta kode pairing… Nomor disimpan.');
+        }) }, 'Pairing'),
           h('button', { class: 'btn no-shrink', onclick: safe(async () => { if (confirm('Logout WhatsApp dan hapus sesi?')) { await api('/api/logout', {}); toast('Sesi dihapus'); } }) }, 'Logout'))),
       h('p', { class: 'dim' }, 'Pairing menghapus sesi lama. Pastikan bot dijadikan admin di grup agar dapat menghapus pesan dan mengeluarkan anggota.'));
   };
@@ -418,7 +430,7 @@ function viewGroups() {
 
 // ------------------------------------------------------------------ halaman: Translate & Stickers
 const LANG_NAMES = { id: 'Indonesia', en: 'English', ja: '日本語', ko: '한국어', zh: '中文', ar: 'العربية', fr: 'Français', de: 'Deutsch', es: 'Español', pt: 'Português', ru: 'Русский', hi: 'हिन्दी', th: 'ไทย', ms: 'Melayu', it: 'Italiano', nl: 'Nederlands', tr: 'Türkçe', vi: 'Tiếng Việt' };
-function form(c, defs, extra) {
+function form(c, defs, extra, saveLabel = 'Simpan') {
   const inputs = {};
   const body = h('div', { class: 'fields' });
   for (const d of defs) {
@@ -441,7 +453,7 @@ function form(c, defs, extra) {
     }
     await saveFeatures(patch);
     toast('Pengaturan disimpan');
-  }) }, 'Simpan');
+  }) }, saveLabel);
   return h('div', { class: 'card' }, h('div', { class: 'card-b' }, body, h('div', { class: 'space-18' }), h('div', { class: 'row' }, save, extra || null)));
 }
 function viewTranslate() {
@@ -456,17 +468,72 @@ function viewTranslate() {
 function viewStickers() {
   const c = S.state?.config;
   if (!c) return { el: h('div') };
-  const textFonts = ['Monaspace Neon', 'Arial', 'Georgia', 'Courier New', 'Impact', 'Comic Sans MS'].map((font) => [font, font]);
-  return { el: h('div', {}, ...head('07', 'Stickers', 'Perintah .s, .s full, .s silent, .ss, .toimg, dan .brat <teks>. Memerlukan FFmpeg.'), form(c, [
-    { key: 'stickerEnabled', type: 'bool', label: 'Stiker aktif' }, { key: 'stickerAudio', type: 'bool', label: 'Audio video terpisah', hint: '.s pada video juga kirim voice note' }, { key: 'stickerSound', type: 'bool', label: 'Sound sticker (.ss)', hint: 'Format tidak resmi' },
-    { key: 'stickerMaxSeconds', type: 'number', label: 'Durasi maks (detik)', min: 1, max: 60 }, { key: 'stickerMaxInputMB', type: 'number', label: 'Media masuk maks (MB)', min: 1, max: 100 },
-    { key: 'stickerMaxKB', type: 'number', label: 'Ukuran stiker maks (KB)', min: 50, max: 2048 }, { key: 'stickerFps', type: 'number', label: 'FPS animasi', min: 1, max: 30 }, { key: 'stickerQuality', type: 'number', label: 'Kualitas WebP', min: 10, max: 100 },
-    { key: 'stickerTextEnabled', type: 'bool', label: 'Stiker teks (.brat)', hint: 'Teksnya dikirim lewat command .brat <teks>' },
-    { key: 'stickerTextFont', type: 'select', label: 'Font stiker teks', options: textFonts, className: 'sticker-text-font' },
-    { key: 'stickerTextBackgroundColor', type: 'color', label: 'Warna latar stiker teks', className: 'sticker-text-bg' },
-    { key: 'stickerTextColor', type: 'color', label: 'Warna tulisan stiker teks', className: 'sticker-text-color' },
-    { key: 'stickerTextFontSize', type: 'number', label: 'Ukuran tulisan stiker teks', min: 18, max: 72, className: 'sticker-text-size' },
-    { key: 'stickerPack', type: 'text', label: 'Nama pack' }, { key: 'stickerAuthor', type: 'text', label: 'Pembuat pack' }]) ) };
+  const builtInFonts = ['Monaspace Neon', 'Arial', 'Georgia', 'Courier New', 'Impact', 'Comic Sans MS'].map((font) => [font, font]);
+  const sectionForm = (title, description, fields, className, saveLabel) => {
+    const card = form(c, fields, null, saveLabel);
+    card.classList.add('sticker-form', className);
+    card.insertBefore(h('div', { class: 'card-h sticker-section-heading' }, h('div', {}, h('h2', {}, title), h('p', { class: 'sticker-section-desc' }, description))), card.firstChild);
+    return card;
+  };
+  const textForm = sectionForm('Stiker teks (.brat)', 'Atur tampilan teks yang dibuat dengan command .brat.', [
+    { key: 'stickerTextEnabled', type: 'bool', label: 'Fitur aktif', hint: 'Gunakan .brat <teks> di WhatsApp.' },
+    { key: 'stickerTextFont', type: 'select', label: 'Font tulisan', options: builtInFonts, className: 'sticker-text-font' },
+    { key: 'stickerTextAlign', type: 'select', label: 'Perataan semua baris', options: [['center', 'Tengah'], ['left', 'Kiri'], ['right', 'Kanan']], className: 'sticker-text-align' },
+    { key: 'stickerTextFontSize', type: 'number', label: 'Ukuran tulisan', min: 18, max: 72, className: 'sticker-text-size' },
+    { key: 'stickerTextBackgroundColor', type: 'color', label: 'Warna latar', className: 'sticker-text-bg' },
+    { key: 'stickerTextColor', type: 'color', label: 'Warna tulisan', className: 'sticker-text-color' },
+  ], 'sticker-text-form', 'Simpan tampilan teks');
+  const actualFontSelect = textForm.querySelector('.sticker-text-font');
+  const customFontList = h('div', { class: 'custom-font-list', 'aria-live': 'polite' }, h('span', { class: 'dim' }, 'Memuat daftar font…'));
+  async function loadFonts(selected = actualFontSelect.value) {
+    const fonts = await api('/api/fonts');
+    actualFontSelect.replaceChildren(...fonts.map((font) => h('option', { value: font.id }, font.name + (font.custom ? ' · diunggah' : ''))));
+    actualFontSelect.value = fonts.some((font) => font.id === selected) ? selected : 'Monaspace Neon';
+    const uploaded = fonts.filter((font) => font.custom);
+    customFontList.replaceChildren(...(uploaded.length
+      ? uploaded.map((font) => h('span', { class: 'font-chip' }, font.name))
+      : [h('span', { class: 'dim' }, 'Belum ada font tambahan.')]));
+    return fonts;
+  }
+  const fontFile = h('input', { class: 'font-upload-input', type: 'file', accept: '.ttf,.otf,font/ttf,font/otf', 'aria-label': 'Pilih file font TTF atau OTF' });
+  const uploadButton = h('button', { class: 'btn solid', type: 'button', onclick: safe(async () => {
+    const file = fontFile.files?.[0];
+    if (!file) throw new Error('Pilih file font TTF atau OTF terlebih dahulu.');
+    if (file.size > 5 * 1024 * 1024) throw new Error('Ukuran font maksimal 5 MB.');
+    const response = await fetch('/api/fonts?name=' + encodeURIComponent(file.name), {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
+    });
+    let result;
+    try { result = await response.json(); } catch { throw new Error('Respons server saat upload font tidak valid.'); }
+    if (!response.ok) throw new Error(result.error || 'Font gagal diunggah.');
+    await loadFonts(result.id);
+    toast(`Font ${result.name} berhasil diunggah. Simpan pengaturan untuk menerapkannya.`);
+  }) }, 'Unggah font');
+  const uploadCard = h('section', { class: 'card sticker-font-card' },
+    h('div', { class: 'card-h sticker-section-heading' }, h('div', {}, h('h2', {}, 'Font milik sendiri'), h('p', { class: 'sticker-section-desc' }, 'Unggah font TTF atau OTF hingga 5 MB. File disimpan di server bot.'))),
+    h('div', { class: 'card-b' },
+      h('div', { class: 'font-upload-control' }, fontFile, uploadButton),
+      customFontList));
+  const page = h('div', { class: 'sticker-page' },
+    ...head('07', 'Stickers', 'Atur kualitas media, tampilan .brat, dan identitas pack stiker.'),
+    sectionForm('Pengaturan media', 'Batas dan kualitas untuk stiker gambar, video, dan animasi.', [
+      { key: 'stickerEnabled', type: 'bool', label: 'Stiker aktif' },
+      { key: 'stickerAudio', type: 'bool', label: 'Audio video terpisah', hint: '.s pada video juga mengirim voice note.' },
+      { key: 'stickerSound', type: 'bool', label: 'Sound sticker (.ss)', hint: 'Format tidak resmi.' },
+      { key: 'stickerMaxSeconds', type: 'number', label: 'Durasi maks (detik)', min: 1, max: 60 },
+      { key: 'stickerMaxInputMB', type: 'number', label: 'Media masuk maks (MB)', min: 1, max: 100 },
+      { key: 'stickerMaxKB', type: 'number', label: 'Ukuran stiker maks (KB)', min: 50, max: 2048 },
+      { key: 'stickerFps', type: 'number', label: 'FPS animasi', min: 1, max: 30 },
+      { key: 'stickerQuality', type: 'number', label: 'Kualitas WebP', min: 10, max: 100 },
+    ], 'sticker-media-form', 'Simpan pengaturan media'),
+    textForm,
+    uploadCard,
+    sectionForm('Identitas pack', 'Nama ini disimpan di metadata stiker yang dikirim.', [
+      { key: 'stickerPack', type: 'text', label: 'Nama pack' },
+      { key: 'stickerAuthor', type: 'text', label: 'Pembuat pack' },
+    ], 'sticker-pack-form', 'Simpan identitas pack'));
+  loadFonts(c.stickerTextFont).catch((error) => toast('Gagal memuat font: ' + error.message, true));
+  return { el: page };
 }
 
 // ------------------------------------------------------------------ halaman: Settings

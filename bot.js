@@ -13,13 +13,17 @@ const SESSION = path.join(DATA, 'session');
 const con = createConsole();
 
 // ------------------------------------------------------------------ penyimpanan
-let db = { groups: {}, warnings: {}, blacklist: [], whitelist: [], logs: [], features: {}, names: {} };
+let db = { groups: {}, warnings: {}, blacklist: [], whitelist: [], logs: [], features: {}, names: {}, phoneNumber: '' };
+let number = '';
 let store = null;
 const storeReady = require('./storage.cjs').createStore(DATA, db).then((s) => {
   store = s;
   db = { ...db, ...s.state };
   for (const k of ['groups', 'warnings', 'features', 'names']) db[k] = db[k] || {};
   for (const k of ['blacklist', 'whitelist', 'logs']) db[k] = db[k] || [];
+  const savedNumber = String(db.phoneNumber || '').replace(/\D/g, '');
+  number = /^\d{9,15}$/.test(savedNumber) ? savedNumber : '';
+  db.phoneNumber = number;
   return s;
 });
 const save = () => (store ? store.save(db) : storeReady.then(() => store.save(db)));
@@ -45,7 +49,6 @@ function setStatus(x) {
 
 // ------------------------------------------------------------------ util
 let sock = null;
-let number = '';
 let starting = false;
 let wantRun = false;
 let retry = null;
@@ -581,6 +584,7 @@ async function start() {
 const publicConfig = () => ({ ...DEFAULTS, ...db.features, translateApiKey: '', translateApiKeySet: !!db.features.translateApiKey });
 const snapshot = () => ({
   status: state.status, code: state.code, checked: state.checked, blocked: state.blocked, uptime: state.uptime,
+  phoneNumber: number,
   groupsConfigured: Object.keys(db.groups).length, groupsKnown: new Set([...Object.keys(db.groups), ...Object.keys(db.names)]).size,
   config: publicConfig(), logs: db.logs.slice(0, 30), series: con.series(60), consoleLines: con.size(),
 });
@@ -609,10 +613,19 @@ function resetGroup(jid) {
   save();
   return { ok: true };
 }
+async function rememberPairingNumber(value) {
+  const next = String(value || '').replace(/\D/g, '');
+  if (!/^\d{9,15}$/.test(next)) throw Error('Nomor tidak valid, gunakan kode negara.');
+  await storeReady;
+  number = next;
+  db.phoneNumber = next;
+  save();
+  store.flush();
+  return number;
+}
 async function pair(n) {
   if (sock) throw Error('Bot sedang berjalan; logout dahulu bila ingin pairing ulang');
-  number = String(n || '').replace(/\D/g, '');
-  if (!/^\d{9,15}$/.test(number)) throw Error('Nomor tidak valid, gunakan kode negara.');
+  await rememberPairingNumber(n);
   fs.rmSync(SESSION, { recursive: true, force: true });
   wantRun = true;
   clearRetry();
@@ -651,6 +664,7 @@ module.exports = {
   __test: {
     handle, guard, cfg, windows, translateCommand, trCache, musicCool, onGroupParticipantsUpdate,
     setWelcomeBatchDelay: (ms) => { welcomeBatchDelay = ms; },
+    rememberPairingNumber,
     setTranslator: (fn) => { translateWithH56 = fn; },
     setMusicSearch: (fn) => { musicSearch = fn; },
     get db() { return db; },

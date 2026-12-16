@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import { proto } from '@whiskeysockets/baileys';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wasec-test-'));
+process.env.WA_DATA_DIR = path.join(tmp, 'data');
 const ff = (...a) => execFileSync('ffmpeg', ['-y', '-v', 'error', ...a]);
 const png = path.join(tmp, 'a.png'), vid = path.join(tmp, 'a.mp4'), mute = path.join(tmp, 'm.mp4');
 ff('-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=1', '-frames:v', '1', png);
@@ -17,6 +18,7 @@ ff('-f', 'lavfi', '-i', 'testsrc=size=480x270:rate=25:duration=2', '-c:v', 'libx
 const PNG = fs.readFileSync(png), VID = fs.readFileSync(vid), MUTE = fs.readFileSync(mute);
 
 const { makeSticker, makeTextSticker, extractAudio, makeSoundVideo, stickerToImage } = await import('../sticker/convert.mjs');
+const customFonts = createRequire(import.meta.url)('../lib/custom-fonts.cjs');
 const { patchProto, sendSoundSticker } = await import('../sticker/soundsticker.mjs');
 const mod = await import('../sticker/index.mjs');
 let n = 0;
@@ -41,7 +43,15 @@ const textWebp = await makeTextSticker('Hello from text sticker', {
 assert.ok(chunks(textWebp.webp).includes('EXIF') && chunks(textWebp.webp).some((c) => c.startsWith('VP8')) && textWebp.webp.length <= 100 * 1024);
 const monaspaceWebp = await makeTextSticker('Monaspace Neon bundled font', { font: 'Monaspace Neon' });
 assert.ok(chunks(monaspaceWebp.webp).some((c) => c.startsWith('VP8')), 'font Monaspace terpasang dan bisa dirender');
+for (const align of ['left', 'center', 'right']) {
+  const aligned = await makeTextSticker('Rata\nsetiap baris', { font: 'Arial', align });
+  assert.ok(chunks(aligned.webp).some((c) => c.startsWith('VP8')), `perataan ${align} berhasil dirender`);
+}
+const uploadedFont = customFonts.add(fs.readFileSync(path.resolve('sticker/fonts/Monaspace Neon Var.ttf')), 'Font Uji.ttf');
+const uploadedWebp = await makeTextSticker('Font yang diunggah', { font: uploadedFont.id, align: 'right' });
+assert.ok(chunks(uploadedWebp.webp).some((c) => c.startsWith('VP8')), 'font TTF terunggah dapat dipakai renderer');
 assert.ok(textWebp.webp.includes(Buffer.from('"sticker-pack-name":"Text pack"')));
+assert.throws(() => customFonts.add(Buffer.concat([Buffer.from('palsu'), Buffer.alloc(300)]), 'palsu.ttf'), /Isi file tidak cocok/);
 await assert.rejects(makeTextSticker(''), /tidak boleh kosong/);
 await assert.rejects(makeTextSticker('x'.repeat(241)), /maksimal 240/);
 ok('stiker teks: render WebP, font/warna, EXIF pack, dan validasi teks');
@@ -81,7 +91,7 @@ const sock = { sendMessage: async (j, c) => {
   return { key: {} };
 } };
 const logs = [];
-const base = { stickerEnabled: true, stickerAudio: true, stickerSound: true, stickerTextEnabled: true, stickerTextFont: 'Georgia', stickerTextBackgroundColor: '#112233', stickerTextColor: '#FFFFFF', stickerTextFontSize: 52, stickerMaxSeconds: 8, stickerMaxInputMB: 16, stickerMaxKB: 500, stickerFps: 12, stickerQuality: 58, stickerPack: 'P', stickerAuthor: 'A' };
+const base = { stickerEnabled: true, stickerAudio: true, stickerSound: true, stickerTextEnabled: true, stickerTextFont: 'Georgia', stickerTextAlign: 'center', stickerTextBackgroundColor: '#112233', stickerTextColor: '#FFFFFF', stickerTextFontSize: 52, stickerMaxSeconds: 8, stickerMaxInputMB: 16, stickerMaxKB: 500, stickerFps: 12, stickerQuality: 58, stickerPack: 'P', stickerAuthor: 'A' };
 let u = 0;
 const call = (name, t, message, c = base, priv = true, who) => mod.run(name, { s: sock, m: { key: { remoteJid: 'g@g.us', fromMe: false, id: 'original', participant: 'u@s.whatsapp.net' }, message }, j: 'g@g.us', t, c, log: (x) => logs.push(x), priv, sender: who || `u${++u}` });
 const img = { imageMessage: { id: 'img', mimetype: 'image/jpeg', caption: '.s' } };
@@ -95,7 +105,7 @@ sent.length = 0; await call('brat', '.brat hello world');
 assert.equal(sent[0].sticker.toString(), 'text-webp');
 assert.deepEqual(textStickerArgs, {
   text: 'hello world',
-  options: { font: 'Georgia', backgroundColor: '#112233', textColor: '#FFFFFF', fontSize: 52, quality: 58, maxKB: 500, pack: 'P', author: 'A' },
+  options: { font: 'Georgia', backgroundColor: '#112233', textColor: '#FFFFFF', fontSize: 52, align: 'center', quality: 58, maxKB: 500, pack: 'P', author: 'A' },
 }, '.brat meneruskan teks dan preferensi dashboard');
 sent.length = 0; await call('brat', '.brat');
 assert.match(sent[0].text, /Gunakan \.brat/);
@@ -178,5 +188,6 @@ bot.updateFeatures({ stickerSound: true });
 ok('bot.js termuat; pengaturan stickerSound bisa diubah (divalidasi)');
 await bot.flush();
 fs.rmSync(tmpData, { recursive: true, force: true });
+fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`\nSemua ${n} kelompok uji lulus.`);
 process.exit(0);

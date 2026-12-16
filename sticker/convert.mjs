@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import customFonts from '../lib/custom-fonts.cjs';
 import { run, withTmp, hasAudio, duration, UserError } from './media.mjs';
 import { buildExif, injectExif } from './webp.mjs';
 
@@ -71,6 +72,11 @@ function escapeFilterValue(value) {
 }
 
 async function findTextFont(font) {
+  if (String(font).startsWith('custom:')) {
+    const uploaded = customFonts.getPath(font);
+    if (uploaded) return uploaded;
+    throw new UserError('Font yang diunggah tidak tersedia. Unggah ulang atau pilih font lain di dashboard.');
+  }
   const candidates = [
     ...(TEXT_FONT_FILES[font]?.bundled || []),
     ...(TEXT_FONT_FILES[font]?.[process.platform] || []),
@@ -121,13 +127,14 @@ export async function makeSticker(input, opts = {}) {
 
 /** Buat stiker teks statis dengan gaya yang dapat diatur di dashboard. */
 export async function makeTextSticker(text, {
-  font = 'Arial', backgroundColor = '#A8E05F', textColor = '#000000', fontSize = 48,
+  font = 'Arial', backgroundColor = '#A8E05F', textColor = '#000000', fontSize = 48, align = 'center',
   quality = 58, maxKB = 500, pack = 'WA Security', author = '',
 } = {}) {
   const content = String(text || '').replace(/\0/g, '').replace(/\r\n?/g, '\n').trim();
   if (!content) throw new UserError('Teks stiker tidak boleh kosong.');
   if (content.length > 240) throw new UserError('Teks stiker maksimal 240 karakter.');
-  if (!TEXT_FONT_FILES[font]) throw new UserError('Font stiker tidak didukung.');
+  if (!TEXT_FONT_FILES[font] && !String(font).startsWith('custom:')) throw new UserError('Font stiker tidak didukung.');
+  if (!['left', 'center', 'right'].includes(align)) throw new UserError('Perataan teks stiker tidak valid.');
   if (!/^#[0-9a-f]{6}$/i.test(backgroundColor) || !/^#[0-9a-f]{6}$/i.test(textColor)) throw new UserError('Warna stiker harus format hex #RRGGBB.');
 
   const fontFile = await findTextFont(font);
@@ -142,24 +149,29 @@ export async function makeTextSticker(text, {
 
   const target = Math.min(Number(maxKB) || 500, 100) * 1024;
   return withTmp(async (dir) => {
-    const textFile = path.join(dir, 'text.txt');
     const out = path.join(dir, 'text.webp');
-    await fs.writeFile(textFile, lines.join('\n'), 'utf8');
-    const draw = `drawtext=${[
-      `fontfile='${escapeFilterValue(fontFile)}'`,
-      `textfile='${escapeFilterValue(textFile)}'`,
-      'expansion=none',
-      `fontcolor=0x${textColor.slice(1)}`,
-      `fontsize=${size}`,
-      'line_spacing=8',
-      'x=(w-text_w)/2',
-      'y=(h-text_h)/2',
-    ].join(':')}`;
+    const x = align === 'left' ? '48' : align === 'right' ? 'w-text_w-48' : '(w-text_w)/2';
+    const draws = [];
+    for (let i = 0; i < lines.length; i++) {
+      const textFile = path.join(dir, `line-${i}.txt`);
+      await fs.writeFile(textFile, lines[i], 'utf8');
+      const offset = (i - (lines.length - 1) / 2) * (size + 8);
+      const y = `(h-text_h)/2${offset < 0 ? '' : '+'}${offset}`;
+      draws.push(`drawtext=${[
+        `fontfile='${escapeFilterValue(fontFile)}'`,
+        `textfile='${escapeFilterValue(textFile)}'`,
+        'expansion=none',
+        `fontcolor=0x${textColor.slice(1)}`,
+        `fontsize=${size}`,
+        `x=${x}`,
+        `y=${y}`,
+      ].join(':')}`);
+    }
     let best;
     for (const q of [quality, quality - 15, quality - 30, quality - 42].map((x) => Math.max(8, Math.min(100, x)))) {
       await run('ffmpeg', [
         '-y', '-v', 'error', '-f', 'lavfi', '-i', `color=c=0x${backgroundColor.slice(1)}:s=512x512:r=1:d=1`,
-        '-vf', draw, '-frames:v', '1', '-c:v', 'libwebp', '-quality', String(q), '-compression_level', '6', '-preset', 'default', out,
+        '-vf', draws.join(','), '-frames:v', '1', '-c:v', 'libwebp', '-quality', String(q), '-compression_level', '6', '-preset', 'default', out,
       ]);
       best = await fs.readFile(out);
       if (best.length <= target) break;

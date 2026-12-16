@@ -62,6 +62,23 @@ assert.equal((await call('/api/group', { method: 'POST', body: { jid: G, patch: 
 assert.equal((await call('/api/groups')).data[0].jid, G);
 const health = (await call('/api/health')).data;
 assert.equal(typeof health.ffmpeg, 'boolean');
+const builtInFonts = (await call('/api/fonts')).data;
+assert.ok(builtInFonts.some((font) => font.id === 'Monaspace Neon' && !font.custom));
+const invalidFont = await fetch(`${base}/api/fonts?name=Broken.ttf`, {
+  method: 'POST', headers: { Authorization: auth, 'Content-Type': 'application/octet-stream' }, body: Buffer.alloc(300),
+});
+assert.equal(invalidFont.status, 400, 'font dengan signature salah ditolak');
+const fontBytes = fs.readFileSync(path.resolve('sticker/fonts/Monaspace Neon Var.ttf'));
+const fontResponse = await fetch(`${base}/api/fonts?name=${encodeURIComponent('../../Uploaded Test.ttf')}`, {
+  method: 'POST', headers: { Authorization: auth, 'Content-Type': 'application/octet-stream' }, body: fontBytes,
+});
+assert.equal(fontResponse.status, 201);
+const uploadedFont = await fontResponse.json();
+assert.equal(uploadedFont.name, 'Uploaded Test', 'nama file dibersihkan sebelum disimpan');
+assert.match(uploadedFont.id, /^custom:[a-f0-9]{64}$/);
+assert.ok((await call('/api/fonts')).data.some((font) => font.id === uploadedFont.id && font.custom));
+assert.equal((await call('/api/features', { method: 'POST', body: { patch: { stickerTextFont: uploadedFont.id, stickerTextAlign: 'right' } } })).status, 200);
+assert.equal((await call('/api/features', { method: 'POST', body: { patch: { stickerTextFont: 'custom:' + 'f'.repeat(64) } } })).status, 400);
 ok('API: state ramping, validasi ketat, API key tidak bocor, grup, health');
 
 // ---- console: riwayat, export, clear, SSE
@@ -90,6 +107,8 @@ ok('console: riwayat, since, export .log, siaran langsung SSE, clear');
 // ---- tampilan (jsdom)
 bot.console.emit('sys', 'riwayat awal satu');
 bot.console.emit('conn', 'riwayat awal dua');
+await bot.__test.rememberPairingNumber('+62 812-3456-7890');
+await bot.flush();
 const { JSDOM } = await import('jsdom');
 const html = (await call('/')).data;
 const dom = new JSDOM(html, { url: base + '/', runScripts: 'outside-only', pretendToBeVisual: true });
@@ -115,6 +134,9 @@ assert.equal($$('.tile').length, 4);
 assert.equal($$('.nav .icon').length, 8, 'ikon dekoratif tersedia pada semua halaman');
 assert.equal($$('.tile-label .icon').length, 4, 'metrik overview memiliki ikon');
 assert.ok($('.overview.page-enter'), 'halaman memakai state transisi saat dibuka');
+await tabs('whatsapp');
+assert.equal($('input[inputmode=numeric]').value, '6281234567890', 'nomor pairing tersimpan ditampilkan kembali di dashboard');
+await tabs('overview');
 const sidebarToggle = $('.rail-toggle');
 sidebarToggle.click();
 assert.ok($('.app').classList.contains('rail-collapsed'), 'sidebar dapat diciutkan');
@@ -235,19 +257,24 @@ ok('tampilan groups: override, prefix per grup, intro card, pilihan menu member/
 await tabs('stickers');
 await until(() => $('.sticker-text-font'));
 assert.ok(Array.from($('.sticker-text-font').options).some((option) => option.value === 'Monaspace Neon'));
-$('.sticker-text-font').value = 'Georgia';
+await until(() => Array.from($('.sticker-text-font').options).some((option) => option.value === uploadedFont.id));
+assert.ok($('input[type=file][accept*=".ttf"]'), 'kontrol upload font tersedia');
+assert.equal($$('.sticker-form').length, 3, 'pengaturan stiker dibagi ke dalam tiga kelompok');
+assert.equal($$('.sticker-text-align option').length, 3, 'pilihan rata kiri, tengah, dan kanan tersedia');
+$('.sticker-text-font').value = uploadedFont.id;
+$('.sticker-text-align').value = 'left';
 $('.sticker-text-bg').value = '#123456';
 $('.sticker-text-color').value = '#ABCDEF';
 $('.sticker-text-size').value = '60';
-$$('.fields .field').find((f) => f.textContent.includes('Stiker teks (.brat)')).querySelector('input').checked = false;
-$$('.btn.solid').find((b) => b.textContent === 'Simpan').click();
-await until(() => bot.snapshot().config.stickerTextFont === 'Georgia');
+$('.sticker-text-form .fields .field input[type=checkbox]').checked = false;
+$('.sticker-text-form .btn.solid').click();
+await until(() => bot.snapshot().config.stickerTextFont === uploadedFont.id && bot.snapshot().config.stickerTextAlign === 'left');
 assert.equal(bot.snapshot().config.stickerTextEnabled, false);
 assert.equal(bot.snapshot().config.stickerTextBackgroundColor, '#123456');
 assert.equal(bot.snapshot().config.stickerTextColor, '#abcdef');
 assert.equal(bot.snapshot().config.stickerTextFontSize, 60);
-bot.updateFeatures({ stickerTextEnabled: true, stickerTextFont: 'Arial', stickerTextBackgroundColor: '#A8E05F', stickerTextColor: '#000000', stickerTextFontSize: 48 });
-ok('dashboard stickers: menyimpan toggle, font, warna, dan ukuran stiker teks');
+bot.updateFeatures({ stickerTextEnabled: true, stickerTextFont: 'Arial', stickerTextAlign: 'center', stickerTextBackgroundColor: '#A8E05F', stickerTextColor: '#000000', stickerTextFontSize: 48 });
+ok('dashboard stickers: upload font, perataan teks, toggle, warna, dan ukuran');
 
 // ---- batas login gagal (terakhir)
 let last;
