@@ -28,7 +28,20 @@ Jangan hapus `data/session` saat update. Cadangkan seluruh folder `data` sebelum
 **Keamanan dashboard**: HTTP Basic + perbandingan waktu-konstan, batas percobaan gagal per IP, batas permintaan, cek Origin untuk request mutasi, CSP `default-src 'none'` tanpa skrip/gaya inline, semua teks dipasang sebagai teks. Dashboard HTTP biasa tidak terenkripsi: akses lewat HTTPS dari platform/reverse proxy (`TRUST_PROXY=1`).
 
 ## Perintah
-`.menu .ping .runtime .groupinfo .listadmin .warn .warnings .unwarn .kick .promote .demote .open .close .tagall .hidetag .lockdown .unlockdown .setrule .tr .s .s full .s silent .ss .toimg`
+`.menu .ping .runtime .groupinfo .listadmin .warn .warnings .unwarn .kick .promote .demote .open .close .tagall .hidetag .lockdown .unlockdown .setrule .tr .ytsearch .music .s .s full .s silent .ss .toimg`
+
+### YouTube search
+
+Perintah: **`.ytsearch <kata kunci>`**
+Alias: **`.music <kata kunci>`**
+Contoh: `.ytsearch Daft Punk Get Lucky`
+
+Cara kerja:
+1. Bot mengirim kata kunci ke `youtube-search-api` untuk mencari video YouTube (tidak memerlukan API key).
+2. Bot hanya mengambil hasil bertipe video, memvalidasi ID video, lalu membalas maksimal lima judul, kanal, durasi, dan tautan YouTube.
+3. Perintah tersedia di grup dan chat pribadi. Batas kata kunci 100 karakter dan cooldown tiga detik per pengguna membantu mencegah kueri berulang.
+
+Bot hanya membagikan metadata dan tautan; bot tidak mengunduh atau mengirim audio. Jika YouTube atau layanan pencarian gagal, bot memberi tahu pengguna dan mencatat error. Perubahan pada halaman pencarian YouTube dapat memengaruhi layanan pihak ketiga tersebut.
 
 ## Batasan
 - `.ss` (sound sticker) memakai format WhatsApp yang belum resmi; bila gagal otomatis mengirim stiker + voice note. Uji dahulu di grup percobaan.

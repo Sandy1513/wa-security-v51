@@ -108,7 +108,29 @@ const tabs = async (name) => { $(`[data-tab="${name}"]`).click(); await tick(150
 await until(() => $$('.nav button').length === 8);
 await until(() => $('.tile .v'));
 assert.equal($$('.tile').length, 4);
+assert.equal($$('.nav .icon').length, 8, 'ikon dekoratif tersedia pada semua halaman');
+assert.equal($$('.tile-label .icon').length, 4, 'metrik overview memiliki ikon');
+assert.ok($('.overview.page-enter'), 'halaman memakai state transisi saat dibuka');
+const sidebarToggle = $('.rail-toggle');
+sidebarToggle.click();
+assert.ok($('.app').classList.contains('rail-collapsed'), 'sidebar dapat diciutkan');
+assert.equal(sidebarToggle.getAttribute('aria-expanded'), 'false');
+assert.equal(w.localStorage.getItem('wa-sidebar'), 'collapsed');
+sidebarToggle.click();
+assert.ok(!$('.app').classList.contains('rail-collapsed'), 'sidebar dapat dilebarkan kembali');
 assert.ok($('svg.chart'), 'grafik tampil');
+assert.equal($$('svg.chart g').length, 60, 'grafik awal mencakup 60 menit');
+const range15 = $$('.range-btn').find((b) => b.textContent === '15 mnt');
+const range60 = $$('.range-btn').find((b) => b.textContent === '60 mnt');
+range15.click();
+assert.equal($$('svg.chart g').length, 15, 'rentang pendek menampilkan 15 menit terakhir');
+assert.equal(range15.getAttribute('aria-pressed'), 'true');
+range60.click();
+assert.equal($$('svg.chart g').length, 60, 'rentang penuh dapat dipulihkan');
+assert.equal($$('[style]').length, 0, 'markup dashboard tetap kompatibel dengan CSP tanpa inline style');
+$('.overview-status .btn').click();
+await until(() => $('[data-tab="whatsapp"]').classList.contains('on'));
+await tabs('overview');
 assert.ok(!/color|#[0-9a-f]{3,6}\b/i.test(w.document.querySelector('style')?.textContent || ''), 'tanpa style inline');
 
 // console

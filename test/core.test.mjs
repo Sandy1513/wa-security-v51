@@ -140,6 +140,39 @@ assert.equal(out.length, before, 'cooldown 3 detik per pengguna');
 globalThis.fetch = realFetch;
 ok('translate: retry, cache, cooldown');
 
+// ---- pencarian musik: hasil YouTube saja, tersedia di chat pribadi
+const musicSock = mkSock();
+const musicDM = (number, text) => ({ key: { remoteJid: `${number}@s.whatsapp.net`, id: 'music-' + number }, message: { conversation: text } });
+const musicQueries = [];
+T.setSock(musicSock);
+T.setMusicSearch(async (query) => {
+  musicQueries.push(query);
+  return { items: [
+    { type: 'video', id: 'invalid', title: 'Harus dilewati' },
+    { type: 'video', id: 'dQw4w9WgXcQ', title: 'Song', length: '3:33', channelTitle: 'Artist' },
+  ] };
+});
+await T.handle(musicSock, musicDM('6283330000001', '.music Artist Song'));
+assert.deepEqual(musicQueries, ['Artist Song']);
+assert.match(musicSock.calls.at(-1).text, /Song — Artist \(3:33\)/);
+assert.match(musicSock.calls.at(-1).text, /https:\/\/www\.youtube\.com\/watch\?v=dQw4w9WgXcQ/);
+assert.ok(!('audio' in musicSock.calls.at(-1)), 'hanya mengirim metadata/tautan');
+const musicCalls = musicSock.calls.length;
+await T.handle(musicSock, musicDM('6283330000001', '.music lagu lain'));
+assert.equal(musicQueries.length, 1, 'cooldown membatasi kueri berulang dari pengguna yang sama');
+assert.equal(musicSock.calls.length, musicCalls, 'cooldown tidak mengirim pesan duplikat');
+await T.handle(musicSock, musicDM('6283330000002', '.music ' + 'x'.repeat(101)));
+assert.match(musicSock.calls.at(-1).text, /maksimum 100 karakter/);
+assert.equal(musicQueries.length, 1, 'query terlalu panjang tidak dikirim ke layanan pencarian');
+await T.handle(musicSock, musicDM('6283330000004', '.ytsearch Miles Davis'));
+assert.deepEqual(musicQueries, ['Artist Song', 'Miles Davis'], 'alias ytsearch memakai pencarian yang sama');
+assert.match(musicSock.calls.at(-1).text, /https:\/\/www\.youtube\.com\/watch\?v=dQw4w9WgXcQ/);
+T.setMusicSearch(async () => { throw Error('layanan offline'); });
+await T.handle(musicSock, musicDM('6283330000003', '.music song'));
+assert.match(musicSock.calls.at(-1).text, /Pencarian musik gagal: layanan offline/);
+assert.ok(musicSock.calls.length > musicCalls);
+ok('music: pencarian privat, hasil tervalidasi, batas query, dan error tampil jelas');
+
 // ---- semaphore ffmpeg: tidak pernah dua sekaligus (review #3)
 const { withTmp } = await import('../sticker/media.mjs');
 let cur = 0, max = 0;

@@ -2,6 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const pino = require('pino');
+const youtubeSearch = require('youtube-search-api');
 const { DEFAULTS, SCHEMA, GROUP_KEYS, FEATURE_KEYS, LANGS, validatePatch } = require('./lib/schema');
 const { createConsole } = require('./lib/console');
 
@@ -262,6 +263,36 @@ async function translateCommand(s, m, j, t) {
   return say(`🌐 Terjemahan (${lang})\n${translated}`);
 }
 
+// ------------------------------------------------------------------ music search (metadata only)
+const musicCool = new Map();
+let musicSearch = (query) => youtubeSearch.GetListByKeyword(query.replace(/[&?#]/g, ' '), false, 5, [{ type: 'video' }]);
+function cleanMusicText(value, maxLength) {
+  return String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLength);
+}
+async function musicCommand(s, m, j, t) {
+  const say = (text) => s.sendMessage(j, { text }, { quoted: m });
+  const query = t.trim().split(/\s+/).slice(1).join(' ');
+  if (!query) return say('Gunakan: .ytsearch kata kunci (alias: .music). Hasil berisi tautan YouTube; bot tidak mengunduh audio.');
+  if (query.length > 100) return say('Kata kunci terlalu panjang (maksimum 100 karakter).');
+  const who = j + '|' + jidUser(m.key.participant || j);
+  if (Date.now() - (musicCool.get(who) || 0) < 3000) return;
+  musicCool.set(who, Date.now());
+  if (musicCool.size > 1000) musicCool.delete(musicCool.keys().next().value);
+
+  const result = await musicSearch(query);
+  if (!Array.isArray(result?.items)) throw Error('Layanan pencarian mengembalikan respons tidak valid.');
+  const videos = result.items.filter((video) => video?.type === 'video' && typeof video.id === 'string' && /^[A-Za-z0-9_-]{11}$/.test(video.id) && cleanMusicText(video.title, 120)).slice(0, 5);
+  if (!videos.length) return say(`Tidak ada hasil untuk "${cleanMusicText(query, 100)}".`);
+  const lines = videos.map((video, index) => {
+    const title = cleanMusicText(video.title, 120);
+    const artist = cleanMusicText(video.channelTitle, 60);
+    const rawDuration = typeof video.length === 'string' ? video.length : video.length?.simpleText || video.length?.runs?.map((part) => part.text).join('') || '';
+    const duration = cleanMusicText(rawDuration, 15);
+    return `${index + 1}. ${title}${artist ? ` — ${artist}` : ''}${duration ? ` (${duration})` : ''}\nhttps://www.youtube.com/watch?v=${video.id}`;
+  });
+  return say(`🎵 Hasil pencarian: ${cleanMusicText(query, 100)}\n\n${lines.join('\n\n')}`);
+}
+
 // ------------------------------------------------------------------ perintah
 const MENU = `╭━━━〔 🛡️ WA SECURITY 〕━━━╮
 ┃
@@ -290,6 +321,8 @@ const MENU = `╭━━━〔 🛡️ WA SECURITY 〕━━━╮
 ┃
 ┃ 〔 TOOLS 〕
 ┃  .tr id teks
+┃  .ytsearch kata kunci
+┃  .music (alias ytsearch)
 ┃  .s (foto/video)
 ┃  .s silent
 ┃  .ss (sound sticker eksperimental)
@@ -297,7 +330,7 @@ const MENU = `╭━━━〔 🛡️ WA SECURITY 〕━━━╮
 ┃
 ╰━━━━━━━━━━━━━━━━━━━━━━╯`;
 const ADMIN_CMDS = ['warn', 'unwarn', 'warnings', 'kick', 'promote', 'demote', 'open', 'close', 'tagall', 'hidetag', 'lockdown', 'unlockdown', 'setrule'];
-const PRIVATE_OK = ['ping', 'menu', 'tr', 's', 'sticker', 'stiker', 'ss', 'stickersound', 'soundsticker', 'toimg'];
+const PRIVATE_OK = ['ping', 'menu', 'tr', 'ytsearch', 'music', 's', 'sticker', 'stiker', 'ss', 'stickersound', 'soundsticker', 'toimg'];
 
 async function handle(s, m) {
   const j = m.key.remoteJid;
@@ -329,6 +362,11 @@ async function handle(s, m) {
       try { return await translateCommand(s, m, j, t); } catch (e) {
         log('Translate gagal: ' + e.message, 'tr', 'error');
         return reply('Translate gagal: ' + e.message);
+      }
+    case 'ytsearch': case 'music':
+      try { return await musicCommand(s, m, j, t); } catch (e) {
+        log('Music search gagal: ' + e.message, 'music', 'error');
+        return reply('Pencarian musik gagal: ' + e.message);
       }
     case 's': case 'sticker': case 'stiker': return runSticker('sticker', s, m, j, t, u, group);
     case 'ss': case 'stickersound': case 'soundsticker': return runSticker('soundsticker', s, m, j, t, u, group);
@@ -502,7 +540,8 @@ module.exports = {
   snapshot, groupList, pair, logout, resume, updateGroup, resetGroup, updateFeatures, backup, console: con,
   state, GROUP_KEYS, SCHEMA,
   __test: {
-    handle, guard, cfg, windows, translateCommand, trCache,
+    handle, guard, cfg, windows, translateCommand, trCache, musicCool,
+    setMusicSearch: (fn) => { musicSearch = fn; },
     get db() { return db; },
     setSock: (x) => { sock = x; },
     clearMd: () => mdCache.clear(),
