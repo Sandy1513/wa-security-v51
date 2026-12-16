@@ -1,0 +1,82 @@
+'use strict';
+// Satu sumber kebenaran untuk NILAI bawaan (DEFAULTS) dan ATURAN validasi (SCHEMA).
+const LANGS = ['id', 'en', 'ja', 'ko', 'zh', 'ar', 'fr', 'de', 'es', 'pt', 'ru', 'hi', 'th', 'ms', 'it', 'nl', 'tr', 'vi'];
+const bool = { type: 'boolean' };
+const int = (min, max) => ({ type: 'number', min, max, int: true });
+const str = (max = 100, extra = {}) => ({ type: 'string', max, ...extra });
+const list = (extra = {}) => ({ type: 'array', max: 200, itemMax: 100, ...extra });
+
+const RULES = ['antiSpam', 'antiFlood', 'antiLink', 'antiInvite', 'antiTagAll', 'antiStickerSpam', 'antiImageSpam', 'antiVideoSpam', 'antiAudioSpam', 'antiDocumentSpam', 'antiBadword', 'raidProtection'];
+
+const DEFAULTS = {
+  enabled: true, antiSpam: true, antiFlood: true, antiLink: true, antiInvite: true, antiTagAll: true, antiStickerSpam: true, antiImageSpam: true,
+  antiVideoSpam: true, antiAudioSpam: true, antiDocumentSpam: true, antiBadword: false, raidProtection: true,
+  autoDelete: true, autoWarn: true, autoKick: false, lockdown: false, threshold: 3, badwords: [], allowDomains: [],
+  translateEnabled: true, translateDefault: 'id', translateUrl: 'https://api.mymemory.translated.net/get', translateApiKey: '',
+  stickerEnabled: true, stickerAudio: true, stickerSound: true, stickerMaxSeconds: 8, stickerMaxInputMB: 16, stickerMaxKB: 500, stickerFps: 12, stickerQuality: 58,
+  stickerPack: 'WA Security', stickerAuthor: 'WA Security Bot', consoleShowText: false,
+};
+
+const SCHEMA = {
+  enabled: bool, ...Object.fromEntries(RULES.map((r) => [r, bool])),
+  autoDelete: bool, autoWarn: bool, autoKick: bool, lockdown: bool, threshold: int(1, 20),
+  badwords: list(), allowDomains: list({ lower: true }),
+  translateEnabled: bool, translateDefault: str(5, { enum: LANGS }), translateUrl: str(300, { url: true, allowEmpty: true }), translateApiKey: str(200, { allowEmpty: true }),
+  stickerEnabled: bool, stickerAudio: bool, stickerSound: bool,
+  stickerMaxSeconds: int(1, 60), stickerMaxInputMB: int(1, 100), stickerMaxKB: int(50, 2048), stickerFps: int(1, 30), stickerQuality: int(10, 100),
+  stickerPack: str(60), stickerAuthor: str(60, { allowEmpty: true }), consoleShowText: bool,
+};
+
+const FEATURE_KEYS = Object.keys(SCHEMA);
+// Override per grup: hanya aturan keamanan & saklar fitur, tanpa rahasia/URL/angka stiker.
+const GROUP_KEYS = ['enabled', ...RULES, 'autoDelete', 'autoWarn', 'autoKick', 'lockdown', 'threshold', 'badwords', 'allowDomains', 'translateEnabled', 'stickerEnabled', 'stickerSound'];
+
+function checkOne(k, v, rule) {
+  if (rule.type === 'boolean') {
+    if (typeof v !== 'boolean') throw Error(`${k}: harus true/false`);
+    return v;
+  }
+  if (rule.type === 'number') {
+    if (typeof v !== 'number' || !Number.isFinite(v) || (rule.int && !Number.isInteger(v)) || v < rule.min || v > rule.max) throw Error(`${k}: angka ${rule.min}–${rule.max}`);
+    return v;
+  }
+  if (rule.type === 'string') {
+    if (typeof v !== 'string') throw Error(`${k}: harus teks`);
+    const t = v.trim();
+    if (!t && !rule.allowEmpty) throw Error(`${k}: tidak boleh kosong`);
+    if (t.length > rule.max) throw Error(`${k}: maksimal ${rule.max} karakter`);
+    if (rule.enum && !rule.enum.includes(t)) throw Error(`${k}: pilihan tidak dikenal`);
+    if (rule.url && t) {
+      let u;
+      try { u = new URL(t); } catch { throw Error(`${k}: URL tidak valid`); }
+      if (u.protocol !== 'https:') throw Error(`${k}: harus https`);
+    }
+    return t;
+  }
+  if (rule.type === 'array') {
+    if (!Array.isArray(v) || v.length > rule.max) throw Error(`${k}: daftar maksimal ${rule.max} item`);
+    const out = [];
+    for (const x of v) {
+      if (typeof x !== 'string') throw Error(`${k}: setiap item harus teks`);
+      let t = x.trim();
+      if (rule.lower) t = t.toLowerCase();
+      if (t.length > rule.itemMax) throw Error(`${k}: item maksimal ${rule.itemMax} karakter`);
+      if (t && !out.includes(t)) out.push(t);
+    }
+    return out;
+  }
+  throw Error('Skema tidak dikenal');
+}
+
+/** Validasi satu patch terhadap daftar kunci yang diizinkan. Melempar Error bila ada yang salah. */
+function validatePatch(patch, allowedKeys = FEATURE_KEYS) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw Error('Patch tidak valid');
+  const out = {};
+  for (const [k, v] of Object.entries(patch)) {
+    if (!allowedKeys.includes(k) || !Object.prototype.hasOwnProperty.call(SCHEMA, k)) throw Error('Pengaturan tidak dikenal: ' + k);
+    out[k] = checkOne(k, v, SCHEMA[k]);
+  }
+  return out;
+}
+
+module.exports = { LANGS, RULES, DEFAULTS, SCHEMA, FEATURE_KEYS, GROUP_KEYS, validatePatch };

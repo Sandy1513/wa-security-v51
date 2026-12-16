@@ -1,0 +1,185 @@
+// Uji logika inti (tanpa koneksi WhatsApp): skema, moderasi, retry, translate, semaphore, penyimpanan.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-core-'));
+process.env.WA_DATA_DIR = tmp;
+const require = createRequire(import.meta.url);
+const { validatePatch, FEATURE_KEYS, GROUP_KEYS } = require('../lib/schema');
+const { createConsole } = require('../lib/console');
+const bot = require('../bot.js');
+const T = bot.__test;
+let n = 0;
+const ok = (t) => console.log(`  ✓ ${t}`, ++n && '');
+const silence = (fn) => async (...a) => { const l = console.log, w = console.warn, e = console.error; console.log = console.warn = console.error = () => {}; try { return await fn(...a); } finally { console.log = l; console.warn = w; console.error = e; } };
+
+// ---- skema & validasi terpadu
+assert.deepEqual(validatePatch({ threshold: 5, antiLink: false }), { threshold: 5, antiLink: false });
+for (const bad of [{ nope: 1 }, { threshold: '5' }, { threshold: 0 }, { threshold: 21 }, { threshold: 2.5 }, { antiLink: 'ya' }, { translateUrl: 'http://x.test' }, { translateUrl: 'bukan url' },
+  { translateDefault: 'xx' }, { badwords: [{ a: 1 }] }, { badwords: Array(201).fill('a') }, { stickerQuality: 5 }, { stickerMaxKB: 99999 }, { stickerPack: '' }]) {
+  assert.throws(() => validatePatch(bad), Error, JSON.stringify(bad));
+}
+assert.throws(() => validatePatch({ ['__proto__']: 1 }), /tidak dikenal/);
+assert.throws(() => validatePatch(JSON.parse('{"__proto__":{"x":1}}')), /tidak dikenal/);
+assert.deepEqual(validatePatch({ allowDomains: [' GitHub.com ', 'github.com', ''] }).allowDomains, ['github.com'], 'trim + lowercase + dedupe');
+assert.throws(() => validatePatch({ translateApiKey: 'x', threshold: 99 }), /angka/);
+assert.ok(FEATURE_KEYS.includes('badwords') && !GROUP_KEYS.includes('translateApiKey') && !GROUP_KEYS.includes('translateUrl'));
+ok('skema: tipe, batas, enum, https, daftar (dinormalkan), kunci berbahaya ditolak');
+
+// ---- konsistensi updateFeatures vs updateGroup (review #9)
+assert.throws(() => bot.updateGroup('120363@g.us', { threshold: 999999 }), /angka/);
+assert.throws(() => bot.updateGroup('120363@g.us', { translateUrl: 'https://x.test' }), /tidak dikenal/);
+assert.throws(() => bot.updateGroup('bukan-jid', { antiLink: false }), /tidak valid/);
+assert.throws(() => bot.updateGroup('120363@g.us', { badwords: [{ a: 1 }] }), Error);
+assert.deepEqual(bot.updateGroup('120363@g.us', { antiLink: false }).overrides, { antiLink: false });
+bot.updateGroup('120363@g.us', { threshold: 5 });
+assert.deepEqual(T.db.groups['120363@g.us'], { antiLink: false, threshold: 5 }, 'hanya override yang disimpan');
+bot.updateFeatures({ antiSpam: false });
+assert.equal(T.cfg('120363@g.us').antiSpam, false, 'override grup mengikuti perubahan global');
+bot.updateFeatures({ antiSpam: true });
+bot.resetGroup('120363@g.us');
+assert.equal(T.db.groups['120363@g.us'], undefined);
+bot.updateFeatures({ translateApiKey: 'RAHASIA123' });
+assert.equal(bot.snapshot().config.translateApiKey, '');
+assert.equal(bot.snapshot().config.translateApiKeySet, true);
+assert.ok(!bot.backup().includes('RAHASIA123'), 'backup tanpa API key');
+bot.updateFeatures({ translateApiKey: '' });
+const snap = bot.snapshot();
+assert.ok(!('groups' in snap) && snap.series.length === 60 && snap.logs.length <= 30, 'snapshot ramping');
+ok('validasi grup = global, override tersimpan minimal, API key disamarkan, snapshot ramping');
+
+// ---- moderasi (socket palsu)
+const BOT = '6280000000000:1@s.whatsapp.net';
+const ADMIN = '6281111111111@s.whatsapp.net', MEMBER = '6282222222222@s.whatsapp.net';
+const J = '120363111@g.us';
+const mkSock = (opts = {}) => {
+  const calls = [];
+  return {
+    calls, user: { id: BOT },
+    groupMetadata: async () => ({ subject: 'Grup Uji', participants: [{ id: '6280000000000@s.whatsapp.net', admin: opts.botAdmin === false ? null : 'admin' }, { id: ADMIN, admin: 'admin' }, { id: MEMBER }] }),
+    sendMessage: async (j, c) => { if (c.delete && opts.deleteFails) throw Error('bot bukan admin'); calls.push(c); return { key: {} }; },
+    groupParticipantsUpdate: async (j, ids, a) => { if (opts.kickFails) throw Error('ditolak'); calls.push({ kick: ids[0], a }); },
+  };
+};
+let mid = 0;
+const msg = (who, text, extra = {}) => ({ key: { remoteJid: J, participant: who, id: 'm' + ++mid }, message: { conversation: text, ...extra }, messageTimestamp: Math.floor(Date.now() / 1000) });
+const run = silence(async (sock, who, text, extra) => { T.setSock(sock); T.clearMd(); return T.guard(sock, msg(who, text, extra), J, text); });
+
+let s1 = mkSock();
+assert.equal(await run(s1, MEMBER, 'lihat https://evil.example/x'), true);
+assert.ok(s1.calls.some((c) => c.delete) && s1.calls.some((c) => c.text?.includes('Link')), 'link dihapus + peringatan');
+s1 = mkSock();
+assert.equal(await run(s1, ADMIN, 'https://evil.example/x'), false, 'admin dikecualikan');
+// moderasi tidak berhenti ketika hapus pesan gagal (review #12)
+T.db.features.autoKick = true;
+T.db.features.threshold = 1;
+const s2 = mkSock({ deleteFails: true });
+await run(s2, MEMBER, 'https://evil.example/y');
+assert.ok(s2.calls.some((c) => c.text?.includes('Peringatan')), 'peringatan tetap terkirim');
+assert.ok(s2.calls.some((c) => c.kick === MEMBER), 'kick tetap berjalan meski hapus gagal');
+assert.ok(bot.console.lines(0, 50).some((l) => l.tag === 'mod' && l.level === 'warn' && /hapus pesan/.test(l.text)), 'kegagalan dicatat di console');
+const s3 = mkSock({ botAdmin: false });
+await run(s3, MEMBER, 'https://evil.example/z');
+assert.ok(!s3.calls.some((c) => c.kick) && s3.calls.some((c) => c.text?.includes('Peringatan')), 'bot bukan admin: tidak kick, tetap memperingatkan');
+T.db.features.autoKick = false;
+T.db.features.threshold = 3;
+ok('moderasi: link, admin kebal, tiap langkah berdiri sendiri, kick hanya bila bot admin');
+
+// ---- whitelist domain: cocok host, bukan substring
+bot.updateFeatures({ allowDomains: ['good.com'] });
+for (const [text, flagged] of [['https://good.com/a', false], ['https://sub.good.com/a', false], ['https://evil.example/?x=good.com', true], ['https://notgood.com', true], ['https://good.com.evil.example', true]]) {
+  const sx = mkSock();
+  assert.equal(await run(sx, MEMBER, text), flagged, text);
+}
+bot.updateFeatures({ allowDomains: [] });
+ok('allowDomains: cocok host/subdomain, tidak bisa dibypass dengan substring');
+
+// ---- spam & flood
+T.windows.clear();
+const sp = mkSock();
+let hit = false;
+for (let i = 0; i < 3; i++) hit = await run(sp, MEMBER, 'halo semuanya beli murah');
+assert.equal(hit, true, 'spam teks sama 3x');
+T.windows.clear();
+let fl = false;
+for (let i = 0; i < 6; i++) fl = await run(mkSock(), MEMBER, 'pesan ' + i);
+assert.equal(fl, true, 'flood 6 pesan/8 detik');
+ok('anti-spam & anti-flood');
+
+// ---- handle() aman saat koneksi putus (review #14)
+T.setSock(null);
+assert.equal(await T.handle(null, msg(MEMBER, '.menu')), undefined);
+assert.equal(await T.handle(mkSock(), msg(MEMBER, '.menu')), undefined, 'socket lama diabaikan');
+ok('handle: tidak melempar error saat socket null/berganti');
+
+// ---- logout membersihkan timer reconnect (review #5)
+T.scheduleRetry();
+assert.equal(T.retryActive(), true);
+await silence(() => bot.logout())();
+assert.equal(T.retryActive(), false, 'timer retry dibatalkan oleh logout');
+ok('logout membatalkan reconnect terjadwal');
+
+// ---- translate: cache + retry + cooldown (review #13)
+const realFetch = globalThis.fetch;
+let fetches = 0;
+globalThis.fetch = async () => { fetches++; if (fetches === 1) return new Response('x', { status: 503 }); return Response.json({ responseData: { translatedText: 'halo dunia' }, responseStatus: 200 }); };
+const out = [];
+const ts = { sendMessage: async (j, c) => out.push(c.text) };
+const tm = (who) => ({ key: { remoteJid: J, participant: who, id: 't' }, message: {} });
+await T.translateCommand(ts, tm('a@s.whatsapp.net'), J, '.tr id hello world');
+assert.equal(fetches, 2, 'retry sekali setelah 503');
+assert.match(out.at(-1), /halo dunia/);
+await T.translateCommand(ts, tm('b@s.whatsapp.net'), J, '.tr id hello world');
+assert.equal(fetches, 2, 'hasil sama diambil dari cache');
+const before = out.length;
+await T.translateCommand(ts, tm('b@s.whatsapp.net'), J, '.tr id lain lagi');
+assert.equal(out.length, before, 'cooldown 3 detik per pengguna');
+globalThis.fetch = realFetch;
+ok('translate: retry, cache, cooldown');
+
+// ---- semaphore ffmpeg: tidak pernah dua sekaligus (review #3)
+const { withTmp } = await import('../sticker/media.mjs');
+let cur = 0, max = 0;
+await Promise.all(Array.from({ length: 30 }, (_, i) => withTmp(async () => { cur++; max = Math.max(max, cur); await new Promise((r) => setTimeout(r, i % 3)); cur--; })));
+assert.equal(max, 1, 'maksimum 1 proses bersamaan');
+ok('semaphore: 30 tugas, konkurensi maksimum 1');
+
+// ---- WebP rusak (review #7)
+const { injectExif, buildExif } = await import('../sticker/webp.mjs');
+const hdr = (size) => { const b = Buffer.alloc(20); b.write('RIFF', 0); b.writeUInt32LE(12, 4); b.write('WEBP', 8); b.write('VP8 ', 12); b.writeUInt32LE(size, 16); return b; };
+assert.throws(() => injectExif(hdr(9999), buildExif({})), /rusak|terpotong/);
+assert.throws(() => injectExif(Buffer.from('bukan webp'), buildExif({})), /Bukan WebP/);
+ok('injectExif menolak WebP terpotong/rusak dengan pesan jelas');
+
+// ---- penyimpanan: penulisan ditunda & tidak kehilangan data (review #6/#11)
+const { createStore } = require('../storage.cjs');
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-store-'));
+const st = await createStore(dir, { v: 0 }, { delayMs: 40 });
+let renames = 0;
+const rn = fs.renameSync;
+fs.renameSync = (...a) => { renames++; return rn(...a); };
+for (let i = 1; i <= 200; i++) st.save({ v: i });
+await new Promise((r) => setTimeout(r, 150));
+fs.renameSync = rn;
+assert.ok(renames <= 2, `200 save -> ${renames} penulisan`);
+st.close();
+assert.equal((await createStore(dir, { v: 0 })).state.v, 200, 'nilai terakhir tersimpan');
+fs.writeFileSync(path.join(dir, 'wa-security.sqlite'), Buffer.from('bukan sqlite'));
+await assert.rejects(createStore(dir, { v: 0 }), Error, 'berkas basis data rusak tidak diam-diam ditimpa');
+ok(`penyimpanan: 200 save -> ${renames} penulisan, nilai terakhir aman, berkas rusak tidak ditimpa`);
+
+// ---- console
+const c = createConsole({ max: 5 });
+for (let i = 0; i < 8; i++) c.emit('sys', 'baris ' + i);
+assert.equal(c.size(), 5);
+assert.equal(c.lines(6).length, 2);
+c.bump('c'); c.bump('b');
+assert.deepEqual(c.series(3).at(-1), { c: 1, b: 1 });
+ok('console: ring terbatas, since, seri per menit');
+
+fs.rmSync(tmp, { recursive: true, force: true });
+console.log(`\nSemua ${n} kelompok uji inti lulus.`);
+process.exit(0);

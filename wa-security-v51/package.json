@@ -1,0 +1,25 @@
+{
+  "name": "wa-security",
+  "version": "5.1.0",
+  "private": true,
+  "type": "commonjs",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "check": "node scripts/check.mjs",
+    "test": "node test/sticker.test.mjs && node test/core.test.mjs && node test/server.test.mjs",
+    "build": "npm run check"
+  },
+  "engines": {
+    "node": ">=20.19"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "express": "^4.21.2",
+    "pino": "^9.6.0",
+    "sql.js": "^1.13.0"
+  },
+  "devDependencies": {
+    "jsdom": "^26.0.0"
+  }
+}

@@ -1,0 +1,512 @@
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const pino = require('pino');
+const { DEFAULTS, SCHEMA, GROUP_KEYS, FEATURE_KEYS, LANGS, validatePatch } = require('./lib/schema');
+const { createConsole } = require('./lib/console');
+
+const DATA = process.env.WA_DATA_DIR || path.join(__dirname, 'data');
+fs.mkdirSync(DATA, { recursive: true });
+const SESSION = path.join(DATA, 'session');
+const con = createConsole();
+
+// ------------------------------------------------------------------ penyimpanan
+let db = { groups: {}, warnings: {}, blacklist: [], whitelist: [], logs: [], features: {}, names: {} };
+let store = null;
+const storeReady = require('./storage.cjs').createStore(DATA, db).then((s) => {
+  store = s;
+  db = { ...db, ...s.state };
+  for (const k of ['groups', 'warnings', 'features', 'names']) db[k] = db[k] || {};
+  for (const k of ['blacklist', 'whitelist', 'logs']) db[k] = db[k] || [];
+  return s;
+});
+const save = () => (store ? store.save(db) : storeReady.then(() => store.save(db)));
+
+// ------------------------------------------------------------------ log & console
+const state = { status: 'terputus', code: null, checked: 0, blocked: 0, uptime: Date.now() };
+/** Log penting: tampil di console DAN tersimpan di "Recent activity" (penulisan disk ditunda). */
+function log(text, tag = 'sys', level = 'info') {
+  const line = con.emit(tag, text, level);
+  db.logs.unshift({ time: line.time, text: line.text, tag, level });
+  if (db.logs.length > 500) db.logs.length = 500;
+  save();
+  return line;
+}
+/** Jejak aktivitas: hanya console (memori), tidak ditulis ke disk. */
+const trace = (tag, text, level = 'info') => con.emit(tag, text, level);
+function setStatus(x) {
+  if (state.status !== x) {
+    state.status = x;
+    trace('conn', 'status: ' + x);
+  }
+}
+
+// ------------------------------------------------------------------ util
+let sock = null;
+let number = '';
+let starting = false;
+let wantRun = false;
+let retry = null;
+let attempts = 0;
+const windows = new Map();
+const jidUser = (j) => String(j || '').split('@')[0].split(':')[0];
+const cfg = (j) => ({ ...DEFAULTS, ...db.features, ...(db.groups[j] || {}) });
+const unwrap = (m) => {
+  let x = m || {};
+  while (x.ephemeralMessage || x.viewOnceMessage || x.viewOnceMessageV2 || x.viewOnceMessageV2Extension) {
+    x = x.ephemeralMessage?.message || x.viewOnceMessage?.message || x.viewOnceMessageV2?.message || x.viewOnceMessageV2Extension?.message || x;
+  }
+  return x;
+};
+const textOf = (m) => {
+  const x = unwrap(m.message);
+  return x.conversation || x.extendedTextMessage?.text || x.imageMessage?.caption || x.videoMessage?.caption || x.documentMessage?.caption || '';
+};
+function quotedMessage(message) {
+  const x = unwrap(message);
+  const ci = x.extendedTextMessage?.contextInfo || x.imageMessage?.contextInfo || x.videoMessage?.contextInfo;
+  return ci?.quotedMessage ? unwrap(ci.quotedMessage) : null;
+}
+
+const mdCache = new Map();
+async function metadata(j) {
+  const c = mdCache.get(j);
+  if (c && Date.now() - c.t < 60000) return c.md;
+  if (!sock) throw Error('Bot belum terhubung ke WhatsApp');
+  const md = await sock.groupMetadata(j);
+  mdCache.set(j, { t: Date.now(), md });
+  if (mdCache.size > 300) mdCache.delete(mdCache.keys().next().value);
+  if (db.names[j] !== md.subject) {
+    db.names[j] = md.subject;
+    if (Object.keys(db.names).length > 1000) delete db.names[Object.keys(db.names)[0]];
+    save();
+  }
+  return md;
+}
+const gname = (j) => (j.endsWith('@g.us') ? mdCache.get(j)?.md.subject || db.names[j] || jidUser(j) : 'chat pribadi');
+/** Cocokkan terhadap id/lid/nomor telepon (grup dengan alamat LID). */
+async function isAdmin(j, ids) {
+  const want = new Set([].concat(ids).filter(Boolean).map(jidUser));
+  const md = await metadata(j);
+  return md.participants.some((p) => !!p.admin && [p.id, p.lid, p.phoneNumber].filter(Boolean).some((x) => want.has(jidUser(x))));
+}
+const botIds = (s) => [s.user?.id, s.user?.lid];
+
+async function warn(j, u) {
+  const k = j + '|' + jidUser(u);
+  db.warnings[k] = (db.warnings[k] || 0) + 1;
+  save();
+  return db.warnings[k];
+}
+
+// ------------------------------------------------------------------ moderasi
+/** Setiap langkah berdiri sendiri: gagal menghapus pesan tidak boleh membatalkan peringatan atau kick. */
+async function moderate(s, m, j, why, c) {
+  const u = m.key.participant || m.key.remoteJid;
+  if (db.whitelist.includes(jidUser(u))) return;
+  state.blocked++;
+  con.bump('b');
+  const errors = [];
+  const step = async (name, fn) => {
+    try {
+      return { ok: true, value: await fn() };
+    } catch (e) {
+      errors.push(`${name}: ${e.message}`);
+      return { ok: false };
+    }
+  };
+  if (c.autoDelete) await step('hapus pesan', () => s.sendMessage(j, { delete: m.key }));
+  const n = c.autoWarn ? await warn(j, u) : 0;
+  await step('kirim peringatan', () => s.sendMessage(j, { text: `⚠️ @${jidUser(u)}: ${why} terdeteksi.${c.autoWarn ? ` Peringatan ${n}/${c.threshold}.` : ''}`, mentions: [u] }));
+  let kicked = false;
+  if (c.autoKick && n >= c.threshold) {
+    if (await isAdmin(j, botIds(s)).catch(() => false)) {
+      kicked = (await step('kick', () => s.groupParticipantsUpdate(j, [u], 'remove'))).ok;
+    } else errors.push('kick: bot bukan admin');
+  }
+  log(`${why}: ${jidUser(u)} di ${gname(j)}${kicked ? ' (dikeluarkan)' : ''}${errors.length ? ` — sebagian gagal (${errors.join('; ')})` : ''}`, 'mod', errors.length ? 'warn' : 'info');
+}
+
+const hostOf = (l) => {
+  try {
+    return new URL(/^https?:/i.test(l) ? l : 'http://' + l).hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+};
+const domainAllowed = (link, list) => {
+  const h = hostOf(link);
+  return !!h && list.some((d) => {
+    d = String(d).toLowerCase().replace(/^www\./, '');
+    return h === d || h.endsWith('.' + d);
+  });
+};
+
+async function guard(s, m, j, t) {
+  state.checked++;
+  con.bump('c');
+  const c = cfg(j);
+  const u = m.key.participant || '';
+  const id = j + '|' + jidUser(u);
+  const now = Date.now();
+  if (!c.enabled || !u || (await isAdmin(j, [u, m.key.participantAlt]).catch(() => false)) || db.whitelist.includes(jidUser(u))) return false;
+  if (db.blacklist.includes(jidUser(u))) {
+    await moderate(s, m, j, 'Blacklist', c);
+    return true;
+  }
+  const arr = (windows.get(id) || []).filter((x) => now - x.t < 30000);
+  const mm = m.message || {};
+  const media = mm.stickerMessage ? 'sticker' : mm.imageMessage ? 'image' : mm.videoMessage ? 'video' : mm.audioMessage || mm.pttMessage ? 'audio' : mm.documentMessage ? 'document' : null;
+  arr.push({ t: now, text: t, media });
+  windows.set(id, arr);
+  const count = (type) => arr.filter((x) => x.media === type).length;
+  const links = t.match(/https?:\/\/\S+|www\.\S+/gi) || [];
+  const allowed = links.length > 0 && links.every((l) => domainAllowed(l, c.allowDomains || []));
+  let why = null;
+  if (c.lockdown) why = 'Lockdown';
+  else if (c.antiInvite && /chat\.whatsapp\.com\//i.test(t)) why = 'Invite link';
+  else if (c.antiLink && links.length && !allowed && !/^\.tt(asli)?\s/i.test(t)) why = 'Link';
+  else if (c.antiTagAll && (mm.extendedTextMessage?.contextInfo?.mentionedJid || []).length >= Math.max(5, Math.floor(((await metadata(j).catch(() => null))?.participants.length || 0) * 0.5))) why = 'Tag all';
+  else if (c.antiFlood && arr.filter((x) => now - x.t < 8000).length >= 6) why = 'Flood';
+  else if (c.antiSpam && t && arr.filter((x) => x.text === t).length >= 3) why = 'Spam';
+  else if (c.antiStickerSpam && mm.stickerMessage && count('sticker') >= 4) why = 'Sticker spam';
+  else if (c.antiImageSpam && mm.imageMessage && count('image') >= 4) why = 'Image spam';
+  else if (c.antiVideoSpam && mm.videoMessage && count('video') >= 3) why = 'Video spam';
+  else if (c.antiAudioSpam && (mm.audioMessage || mm.pttMessage) && count('audio') >= 4) why = 'Audio spam';
+  else if (c.antiDocumentSpam && mm.documentMessage && count('document') >= 3) why = 'Document spam';
+  else if (c.antiBadword && (c.badwords || []).some((w) => w && t.toLowerCase().includes(w.toLowerCase()))) why = 'Badword';
+  if (why) {
+    await moderate(s, m, j, why, c);
+    return true;
+  }
+  return false;
+}
+// bersihkan jendela anti-spam milik anggota yang sudah diam
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, arr] of windows) if (!arr.length || now - arr[arr.length - 1].t > 30000) windows.delete(k);
+}, 60000).unref();
+
+// ------------------------------------------------------------------ stiker (modul dimuat saat dibutuhkan)
+let stickerMod;
+async function runSticker(name, s, m, j, t, u, group) {
+  stickerMod = stickerMod || import('./sticker/index.mjs');
+  const mod = await stickerMod;
+  const priv = group ? await isAdmin(j, [u, m.key.participantAlt]).catch(() => false) : true;
+  const t0 = Date.now();
+  try {
+    return await mod.run(name, { s, m, j, t, c: cfg(j), log: (x) => log(x, 'stk', /gagal|tidak/i.test(x) ? 'error' : 'info'), priv, sender: jidUser(u) });
+  } finally {
+    trace('stk', `.${name} selesai ${Date.now() - t0} ms`);
+  }
+}
+
+// ------------------------------------------------------------------ translate (cache + retry)
+const trCache = new Map();
+const trCool = new Map();
+async function fetchJsonRetry(url, tries = 2) {
+  let err;
+  for (let i = 0; i < tries; i++) {
+    try {
+      const r = await fetch(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(15000) });
+      if (r.status >= 500 || r.status === 429) throw Error('Layanan translate sibuk (HTTP ' + r.status + ')');
+      if (!r.ok) {
+        err = Error('Layanan translate merespons HTTP ' + r.status);
+        break; // kesalahan klien: tidak perlu diulang
+      }
+      return await r.json();
+    } catch (e) {
+      err = e;
+      if (i < tries - 1) await new Promise((x) => setTimeout(x, 800));
+    }
+  }
+  throw err;
+}
+async function translateCommand(s, m, j, t) {
+  const c = cfg(j);
+  const say = (text) => s.sendMessage(j, { text }, { quoted: m });
+  if (!c.translateEnabled) return say('Fitur translate sedang dinonaktifkan.');
+  const parts = t.trim().split(/\s+/);
+  const lang = (parts[1] || c.translateDefault || 'id').toLowerCase();
+  if (!LANGS.includes(lang)) return say('Bahasa belum didukung. Contoh: .tr id hello atau .tr en halo');
+  let query = parts.slice(2).join(' ');
+  if (!query) {
+    const q = quotedMessage(m.message);
+    query = q?.conversation || q?.extendedTextMessage?.text || q?.imageMessage?.caption || q?.videoMessage?.caption || '';
+  }
+  if (!query) return say('Gunakan .tr id teks, atau balas pesan lalu ketik .tr id');
+  if (query.length > 4500) return say('Teks terlalu panjang (maksimum 4.500 karakter).');
+  const who = j + '|' + jidUser(m.key.participant || j);
+  if (Date.now() - (trCool.get(who) || 0) < 3000) return;
+  trCool.set(who, Date.now());
+  if (trCool.size > 1000) trCool.delete(trCool.keys().next().value);
+  const key = lang + '|' + query;
+  const hit = trCache.get(key);
+  let translated = hit && Date.now() - hit.t < 600000 ? hit.v : null;
+  if (!translated) {
+    let url;
+    try {
+      url = new URL(c.translateUrl || DEFAULTS.translateUrl);
+    } catch {
+      return say('URL layanan translate tidak valid.');
+    }
+    url.searchParams.set('q', query);
+    url.searchParams.set('langpair', 'aut|' + lang);
+    if (c.translateApiKey) url.searchParams.set('key', c.translateApiKey);
+    const data = await fetchJsonRetry(url);
+    translated = data.responseData?.translatedText || data.translatedText || data.translation;
+    if (!translated || (data.responseStatus && Number(data.responseStatus) >= 400)) throw Error(data.responseDetails || 'Hasil terjemahan kosong.');
+    trCache.set(key, { t: Date.now(), v: translated });
+    if (trCache.size > 200) trCache.delete(trCache.keys().next().value);
+  }
+  return say(`🌐 Terjemahan (${lang})\n${translated}`);
+}
+
+// ------------------------------------------------------------------ perintah
+const MENU = `╭━━━〔 🛡️ WA SECURITY 〕━━━╮
+┃
+┃ 〔 STATUS & INFORMASI 〕
+┃  .ping
+┃  .runtime
+┃  .groupinfo
+┃  .listadmin
+┃
+┃ 〔 MODERASI GRUP 〕
+┃  .warn @user
+┃  .warnings @user
+┃  .unwarn @user
+┃  .kick @user
+┃  .promote @user
+┃  .demote @user
+┃
+┃ 〔 PENGATURAN GRUP 〕
+┃  .open
+┃  .close
+┃  .tagall
+┃  .hidetag
+┃  .lockdown
+┃  .unlockdown
+┃  .setrule antiLink on/off
+┃
+┃ 〔 TOOLS 〕
+┃  .tr id teks
+┃  .s (foto/video)
+┃  .s silent
+┃  .ss (sound sticker eksperimental)
+┃  .toimg (balas stiker)
+┃
+╰━━━━━━━━━━━━━━━━━━━━━━╯`;
+const ADMIN_CMDS = ['warn', 'unwarn', 'warnings', 'kick', 'promote', 'demote', 'open', 'close', 'tagall', 'hidetag', 'lockdown', 'unlockdown', 'setrule'];
+const PRIVATE_OK = ['ping', 'menu', 'tr', 's', 'sticker', 'stiker', 'ss', 'stickersound', 'soundsticker', 'toimg'];
+
+async function handle(s, m) {
+  const j = m.key.remoteJid;
+  if (!j || j === 'status@broadcast' || m.key.fromMe) return;
+  if (!s?.user || s !== sock) return; // koneksi sedang putus/berganti
+  const t = String(textOf(m)).trim();
+  const group = j.endsWith('@g.us');
+  const who = jidUser(m.key.participant || j);
+  const kind = Object.keys(unwrap(m.message)).find((k) => k !== 'messageContextInfo') || '?';
+  trace('msg', `${gname(j)} ‹${who}› ${kind.replace('Message', '')}${t ? (db.features.consoleShowText ? ': ' + t.slice(0, 160) : ` (${t.length} huruf)`) : ''}`);
+  if (group && (await guard(s, m, j, t))) return;
+  if (!t.startsWith('.')) return;
+  const [cmd, ...args] = t.slice(1).split(/\s+/);
+  const u = m.key.participant || j;
+  if (!group && !PRIVATE_OK.includes(cmd)) return;
+  trace('cmd', `.${cmd} oleh ${who} di ${gname(j)}`);
+  const reply = (x, extra = {}) => s.sendMessage(j, { text: x, ...extra }, { quoted: m });
+  const senderIds = [u, m.key.participantAlt];
+  if (group && ADMIN_CMDS.includes(cmd) && !(await isAdmin(j, senderIds).catch(() => false))) return reply('Perintah ini hanya untuk admin grup.');
+  if (group && ['kick', 'promote', 'demote'].includes(cmd) && !(await isAdmin(j, botIds(s)).catch(() => false))) return reply('Bot harus menjadi admin grup.');
+  const ci = m.message?.extendedTextMessage?.contextInfo;
+  const target = ci?.participant || ci?.mentionedJid?.[0] || args[0]?.replace(/\D/g, '');
+  const targetJid = target ? (String(target).includes('@') ? target : target + '@s.whatsapp.net') : null;
+
+  switch (cmd) {
+    case 'menu': return reply(MENU);
+    case 'ping': return reply('Pong! ' + Date.now());
+    case 'tr':
+      try { return await translateCommand(s, m, j, t); } catch (e) {
+        log('Translate gagal: ' + e.message, 'tr', 'error');
+        return reply('Translate gagal: ' + e.message);
+      }
+    case 's': case 'sticker': case 'stiker': return runSticker('sticker', s, m, j, t, u, group);
+    case 'ss': case 'stickersound': case 'soundsticker': return runSticker('soundsticker', s, m, j, t, u, group);
+    case 'toimg': return runSticker('toimg', s, m, j, t, u, group);
+    case 'runtime': return reply('Uptime: ' + Math.floor((Date.now() - state.uptime) / 1000) + ' detik');
+    case 'groupinfo': { const md = await metadata(j); return reply(`Nama: ${md.subject}\nAnggota: ${md.participants.length}`); }
+    case 'listadmin': { const md = await metadata(j); return reply('Admin:\n' + md.participants.filter((p) => p.admin).map((p) => '• ' + jidUser(p.id)).join('\n')); }
+    case 'warn': {
+      if (!targetJid) return reply('Balas pesan atau mention anggota.');
+      const n = await warn(j, targetJid);
+      return s.sendMessage(j, { text: `Peringatan @${jidUser(targetJid)}: ${n}`, mentions: [targetJid] }, { quoted: m });
+    }
+    case 'warnings': return reply('Jumlah peringatan: ' + (db.warnings[j + '|' + jidUser(targetJid || u)] || 0));
+    case 'unwarn': {
+      if (!targetJid) return reply('Mention anggota.');
+      const k = j + '|' + jidUser(targetJid);
+      db.warnings[k] = Math.max(0, (db.warnings[k] || 0) - 1);
+      save();
+      return reply('Peringatan dikurangi.');
+    }
+    case 'kick': case 'promote': case 'demote':
+      if (!targetJid) return reply('Mention anggota atau balas pesannya.');
+      if (cmd === 'kick' && (await isAdmin(j, [targetJid]).catch(() => false))) return reply('Tidak bisa mengeluarkan admin grup.');
+      await s.groupParticipantsUpdate(j, [targetJid], cmd === 'kick' ? 'remove' : cmd);
+      return reply('Berhasil: ' + cmd);
+    case 'open': case 'close':
+      await s.groupSettingUpdate(j, cmd === 'open' ? 'not_announcement' : 'announcement');
+      return reply('Grup ' + (cmd === 'open' ? 'dibuka' : 'ditutup') + '.');
+    case 'tagall': case 'hidetag': {
+      const md = await metadata(j);
+      return s.sendMessage(j, { text: args.join(' ') || 'Perhatian semua anggota', mentions: md.participants.map((p) => p.id) });
+    }
+    case 'lockdown': case 'unlockdown':
+      db.groups[j] = { ...(db.groups[j] || {}), lockdown: cmd === 'lockdown' };
+      save();
+      return reply('Lockdown ' + (cmd === 'lockdown' ? 'aktif' : 'nonaktif') + '.');
+    case 'setrule': {
+      const [key, val] = args;
+      if (!GROUP_KEYS.includes(key) || typeof DEFAULTS[key] !== 'boolean') return reply('Nama rule tidak dikenal.');
+      if (val !== 'on' && val !== 'off') return reply('Gunakan: .setrule ' + key + ' on|off');
+      db.groups[j] = { ...(db.groups[j] || {}), [key]: val === 'on' };
+      save();
+      return reply(`${key}: ${val === 'on' ? 'ON' : 'OFF'}`);
+    }
+  }
+}
+
+// ------------------------------------------------------------------ koneksi
+const clearRetry = () => {
+  if (retry) { clearTimeout(retry); retry = null; }
+};
+async function start() {
+  await storeReady;
+  clearRetry();
+  if (starting || sock || !wantRun) return;
+  starting = true;
+  try {
+    const B = await import('@whiskeysockets/baileys');
+    const { state: auth, saveCreds } = await B.useMultiFileAuthState(SESSION);
+    const { version } = await B.fetchLatestBaileysVersion();
+    const s = (sock = B.default({ auth, version, logger: pino({ level: 'silent' }), browser: B.Browsers.ubuntu('Chrome') }));
+    let asked = false;
+    s.ev.on('creds.update', saveCreds);
+    s.ev.on('group-participants.update', ({ id }) => mdCache.delete(id));
+    s.ev.on('groups.update', (l) => l.forEach((g) => g.id && mdCache.delete(g.id)));
+    s.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
+      if (s !== sock) return;
+      if (qr && !auth.creds.registered && number && !asked) {
+        asked = true;
+        try {
+          state.code = (await s.requestPairingCode(number)).match(/.{1,4}/g).join('-');
+          setStatus('menunggu kode');
+        } catch (e) { log('Pairing gagal: ' + e.message, 'conn', 'error'); }
+      }
+      if (connection === 'open') {
+        attempts = 0;
+        state.code = null;
+        setStatus('terhubung');
+        log('WhatsApp terhubung', 'conn');
+      }
+      if (connection === 'close') {
+        const code = lastDisconnect?.error?.output?.statusCode;
+        sock = null;
+        state.code = null;
+        if (code === B.DisconnectReason.loggedOut) {
+          wantRun = false;
+          setStatus('terputus');
+          log('Logout WhatsApp', 'conn', 'warn');
+        } else if (wantRun) {
+          setStatus('menghubungkan');
+          const delay = Math.min(60000, 5000 * 2 ** Math.min(attempts++, 4));
+          trace('conn', `terputus (kode ${code ?? '?'}), mencoba lagi dalam ${Math.round(delay / 1000)} dtk`, 'warn');
+          clearRetry();
+          retry = setTimeout(() => { retry = null; start(); }, delay);
+        } else setStatus('terputus');
+      }
+    });
+    s.ev.on('messages.upsert', ({ messages, type }) => {
+      if (type === 'notify') for (const m of messages) handle(s, m).catch((e) => log('Message error: ' + e.message, 'err', 'error'));
+    });
+  } catch (e) {
+    setStatus('error');
+    log('Start error: ' + e.message, 'conn', 'error');
+  } finally {
+    starting = false;
+  }
+}
+
+// ------------------------------------------------------------------ API untuk dashboard
+const publicConfig = () => ({ ...DEFAULTS, ...db.features, translateApiKey: '', translateApiKeySet: !!db.features.translateApiKey });
+const snapshot = () => ({
+  status: state.status, code: state.code, checked: state.checked, blocked: state.blocked, uptime: state.uptime,
+  groupsConfigured: Object.keys(db.groups).length, groupsKnown: new Set([...Object.keys(db.groups), ...Object.keys(db.names)]).size,
+  config: publicConfig(), logs: db.logs.slice(0, 30), series: con.series(60), consoleLines: con.size(),
+});
+const groupList = () => [...new Set([...Object.keys(db.names), ...Object.keys(db.groups)])].filter((j) => j.endsWith('@g.us'))
+  .map((jid) => ({ jid, name: db.names[jid] || '', overrides: db.groups[jid] || {} })).sort((a, b) => (a.name || a.jid).localeCompare(b.name || b.jid));
+function updateFeatures(patch) {
+  Object.assign(db.features, validatePatch(patch, FEATURE_KEYS));
+  save();
+  return { ok: true, config: publicConfig() };
+}
+function updateGroup(jid, patch) {
+  if (!jid || !/^\d+(-\d+)?@g\.us$/.test(jid)) throw Error('JID grup tidak valid');
+  db.groups[jid] = { ...(db.groups[jid] || {}), ...validatePatch(patch, GROUP_KEYS) }; // simpan HANYA override
+  save();
+  return { ok: true, overrides: db.groups[jid] };
+}
+function resetGroup(jid) {
+  delete db.groups[jid];
+  save();
+  return { ok: true };
+}
+async function pair(n) {
+  if (sock) throw Error('Bot sedang berjalan; logout dahulu bila ingin pairing ulang');
+  number = String(n || '').replace(/\D/g, '');
+  if (!/^\d{9,15}$/.test(number)) throw Error('Nomor tidak valid, gunakan kode negara.');
+  fs.rmSync(SESSION, { recursive: true, force: true });
+  wantRun = true;
+  clearRetry();
+  setStatus('menghubungkan');
+  await start();
+  return { ok: true };
+}
+async function logout() {
+  wantRun = false;
+  clearRetry(); // jangan sambung ulang otomatis setelah logout
+  if (sock) {
+    const s = sock;
+    sock = null;
+    await s.logout().catch(() => {});
+  }
+  fs.rmSync(SESSION, { recursive: true, force: true });
+  state.code = null;
+  setStatus('terputus');
+  return { ok: true };
+}
+const resume = () => storeReady.then(() => {
+  if (fs.existsSync(path.join(SESSION, 'creds.json'))) {
+    wantRun = true;
+    start();
+  }
+});
+function backup() {
+  const { translateApiKey, ...features } = db.features; // jangan menaruh rahasia di berkas cadangan
+  return JSON.stringify({ ...db, features }, null, 2);
+}
+
+module.exports = {
+  flush: async () => { await storeReady; store.flush(); },
+  snapshot, groupList, pair, logout, resume, updateGroup, resetGroup, updateFeatures, backup, console: con,
+  state, GROUP_KEYS, SCHEMA,
+  __test: {
+    handle, guard, cfg, windows, translateCommand, trCache,
+    get db() { return db; },
+    setSock: (x) => { sock = x; },
+    clearMd: () => mdCache.clear(),
+    retryActive: () => !!retry,
+    scheduleRetry: () => { retry = setTimeout(() => { retry = null; }, 60000); },
+  },
+};
