@@ -16,7 +16,7 @@ ff('-f', 'lavfi', '-i', 'testsrc=size=480x270:rate=25:duration=3', '-f', 'lavfi'
 ff('-f', 'lavfi', '-i', 'testsrc=size=480x270:rate=25:duration=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', mute);
 const PNG = fs.readFileSync(png), VID = fs.readFileSync(vid), MUTE = fs.readFileSync(mute);
 
-const { makeSticker, extractAudio, makeSoundVideo, stickerToImage } = await import('../sticker/convert.mjs');
+const { makeSticker, makeTextSticker, extractAudio, makeSoundVideo, stickerToImage } = await import('../sticker/convert.mjs');
 const { patchProto, sendSoundSticker } = await import('../sticker/soundsticker.mjs');
 const mod = await import('../sticker/index.mjs');
 let n = 0;
@@ -35,6 +35,14 @@ const anim = await makeSticker(VID, { animated: true, seconds: 3, fps: 12, quali
 assert.ok(chunks(anim.webp).includes('ANIM') && anim.webp.length <= 500 * 1024);
 await assert.rejects(makeSticker(VID, { animated: true, maxKB: 1 }), /melewati batas/);
 ok('stiker statis (crop/full) + animasi, EXIF pack, batas ukuran dihormati');
+const textWebp = await makeTextSticker('Hello from text sticker', {
+  font: 'Arial', backgroundColor: '#123456', textColor: '#ABCDEF', fontSize: 54, pack: 'Text pack', author: 'Tester',
+});
+assert.ok(chunks(textWebp.webp).includes('EXIF') && chunks(textWebp.webp).some((c) => c.startsWith('VP8')) && textWebp.webp.length <= 100 * 1024);
+assert.ok(textWebp.webp.includes(Buffer.from('"sticker-pack-name":"Text pack"')));
+await assert.rejects(makeTextSticker(''), /tidak boleh kosong/);
+await assert.rejects(makeTextSticker('x'.repeat(241)), /maksimal 240/);
+ok('stiker teks: render WebP, font/warna, EXIF pack, dan validasi teks');
 const ogg = await extractAudio(VID);
 assert.equal(ogg.toString('ascii', 0, 4), 'OggS');
 assert.equal(await extractAudio(MUTE), null);
@@ -71,10 +79,28 @@ const sock = { sendMessage: async (j, c) => {
   return { key: {} };
 } };
 const logs = [];
-const base = { stickerEnabled: true, stickerAudio: true, stickerSound: true, stickerMaxSeconds: 8, stickerMaxInputMB: 16, stickerMaxKB: 500, stickerFps: 12, stickerQuality: 58, stickerPack: 'P', stickerAuthor: 'A' };
+const base = { stickerEnabled: true, stickerAudio: true, stickerSound: true, stickerTextEnabled: true, stickerTextFont: 'Georgia', stickerTextBackgroundColor: '#112233', stickerTextColor: '#FFFFFF', stickerTextFontSize: 52, stickerMaxSeconds: 8, stickerMaxInputMB: 16, stickerMaxKB: 500, stickerFps: 12, stickerQuality: 58, stickerPack: 'P', stickerAuthor: 'A' };
 let u = 0;
 const call = (name, t, message, c = base, priv = true, who) => mod.run(name, { s: sock, m: { key: { remoteJid: 'g@g.us', fromMe: false, id: 'original', participant: 'u@s.whatsapp.net' }, message }, j: 'g@g.us', t, c, log: (x) => logs.push(x), priv, sender: who || `u${++u}` });
 const img = { imageMessage: { id: 'img', mimetype: 'image/jpeg', caption: '.s' } };
+
+let textStickerArgs;
+mod.deps.makeTextSticker = async (text, options) => {
+  textStickerArgs = { text, options };
+  return { webp: Buffer.from('text-webp') };
+};
+sent.length = 0; await call('brat', '.brat hello world');
+assert.equal(sent[0].sticker.toString(), 'text-webp');
+assert.deepEqual(textStickerArgs, {
+  text: 'hello world',
+  options: { font: 'Georgia', backgroundColor: '#112233', textColor: '#FFFFFF', fontSize: 52, quality: 58, maxKB: 500, pack: 'P', author: 'A' },
+}, '.brat meneruskan teks dan preferensi dashboard');
+sent.length = 0; await call('brat', '.brat');
+assert.match(sent[0].text, /Gunakan \.brat/);
+sent.length = 0; await call('brat', '.brat hello', { conversation: '.brat hello' }, { ...base, stickerTextEnabled: false });
+assert.match(sent[0].text, /dinonaktifkan di dashboard/);
+mod.deps.makeTextSticker = makeTextSticker;
+ok('.brat: mengirim teks dengan style dashboard dan memvalidasi opsi');
 
 sent.length = 0; await call('sticker', '.s', img);
 assert.ok(sent[0].sticker && chunks(sent[0].sticker).includes('EXIF'), '.s foto -> stiker');

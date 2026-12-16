@@ -317,7 +317,7 @@ const GROUP_TOGGLES = ['enabled', 'lockdown', 'antiSpam', 'antiFlood', 'antiLink
 const MEMBER_MENU_OPTIONS = [
   ['ping', '.ping — Cek koneksi'], ['runtime', '.runtime — Waktu aktif'], ['groupinfo', '.groupinfo — Info grup'],
   ['listadmin', '.listadmin — Daftar admin'], ['tr', '.tr — Terjemahkan teks'], ['ytsearch', '.ytsearch — Cari video YouTube'],
-  ['s', '.s — Buat stiker'], ['ss', '.ss — Sound sticker'], ['toimg', '.toimg — Ubah stiker ke gambar'],
+  ['s', '.s — Buat stiker'], ['ss', '.ss — Sound sticker'], ['toimg', '.toimg — Ubah stiker ke gambar'], ['brat', '.brat <teks> — Stiker teks'],
 ];
 const ADMIN_MENU_OPTIONS = [
   ...MEMBER_MENU_OPTIONS,
@@ -336,6 +336,17 @@ function viewGroups() {
     const g = S.state.config;
     box.replaceChildren(...(list.length ? list.map((x) => {
       const ov = x.overrides, n = Object.keys(ov).length;
+      const prefixInput = h('input', { class: 'group-prefix', type: 'text', maxlength: 4, value: 'prefix' in ov ? ov.prefix : g.prefix, placeholder: '.' });
+      const prefixCard = h('div', { class: 'card prefix-settings-card' },
+        h('div', { class: 'card-h' }, h('h2', {}, 'Prefix command grup')),
+        h('div', { class: 'card-b' },
+          h('div', { class: 'field' }, h('label', {}, 'Prefix'), prefixInput, h('small', {}, 'Gunakan 1–4 simbol tanpa spasi. Default: titik (.). Pengaturan ini hanya berlaku di grup ini.')),
+          h('div', { class: 'space-14' }),
+          h('button', { class: 'btn solid', onclick: safe(async () => {
+            await api('/api/group', { jid: x.jid, patch: { prefix: prefixInput.value } });
+            toast('Prefix grup disimpan');
+            load();
+          }) }, 'Simpan prefix')));
       const toggles = h('div', { class: 'grid2' }, ...GROUP_TOGGLES.map((k) => toggleRow(LABEL[k][0], k in ov ? 'override grup' : 'mengikuti global', k in ov ? ov[k] : g[k], safe(async (i) => {
         try { await api('/api/group', { jid: x.jid, patch: { [k]: i.checked } }); toast(`${LABEL[k][0]}: ${i.checked ? 'ON' : 'OFF'}`); load(); } catch (e) { i.checked = !i.checked; throw e; }
       }))));
@@ -374,7 +385,7 @@ function viewGroups() {
             toast('Pilihan menu disimpan');
             load();
           }) }, 'Simpan pilihan menu')));
-      const body = h('div', {}, toggles, welcomeCard, menuCard);
+      const body = h('div', {}, prefixCard, toggles, welcomeCard, menuCard);
       return h('div', { class: 'card' }, h('div', { class: 'card-h' },
         h('div', {}, h('b', {}, x.name || 'Grup tanpa nama'), h('div', { class: 'dim mono group-jid' }, x.jid)),
         h('div', { class: 'row' }, n ? tag(`${n} override`, true) : tag('global'), n ? h('button', { class: 'btn sm', onclick: safe(async () => { await api('/api/group/reset', { jid: x.jid }); toast('Dikembalikan ke global'); load(); }) }, 'Reset') : null,
@@ -392,9 +403,9 @@ function form(c, defs, extra) {
   const body = h('div', { class: 'fields' });
   for (const d of defs) {
     let ctl;
-    if (d.type === 'bool') ctl = h('input', { type: 'checkbox', checked: c[d.key] });
-    else if (d.type === 'select') ctl = h('select', { value: c[d.key] }, d.options.map(([v, t]) => h('option', { value: v }, t)));
-    else ctl = h('input', { type: d.type === 'number' ? 'number' : d.type === 'password' ? 'password' : 'text', value: d.type === 'password' ? '' : c[d.key], min: d.min, max: d.max, placeholder: d.ph });
+    if (d.type === 'bool') ctl = h('input', { class: d.className, type: 'checkbox', checked: c[d.key] });
+    else if (d.type === 'select') ctl = h('select', { class: d.className, value: c[d.key] }, d.options.map(([v, t]) => h('option', { value: v }, t)));
+    else ctl = h('input', { class: d.className, type: d.type === 'number' ? 'number' : d.type === 'password' ? 'password' : d.type === 'color' ? 'color' : 'text', value: d.type === 'password' ? '' : c[d.key], min: d.min, max: d.max, placeholder: d.ph });
     inputs[d.key] = ctl;
     body.append(d.type === 'bool'
       ? h('div', { class: 'field' }, h('label', {}, d.label), h('label', { class: 'sw' }, ctl, h('span')), h('small', {}, d.hint || ''))
@@ -417,18 +428,24 @@ function viewTranslate() {
   const c = S.state?.config;
   if (!c) return { el: h('div') };
   const clear = h('button', { class: 'btn', onclick: safe(async () => { await saveFeatures({ translateApiKey: '' }); toast('API key dihapus'); go('translate'); }) }, 'Hapus API key');
-  return { el: h('div', {}, ...head('06', 'Translate', 'Perintah .tr id teks — atau balas pesan lalu ketik .tr id.'), form(c, [
-    { key: 'translateEnabled', type: 'bool', label: 'Aktif' }, { key: 'translateDefault', type: 'select', label: 'Bahasa default', options: Object.entries(LANG_NAMES) },
-    { key: 'translateUrl', type: 'text', label: 'URL layanan (https)', ph: 'https://api.mymemory.translated.net/get' },
-    { key: 'translateApiKey', type: 'password', label: 'API key', ph: c.translateApiKeySet ? 'tersimpan — kosongkan agar tidak berubah' : 'opsional', hint: 'Tidak pernah ditampilkan kembali maupun masuk ke backup' }], c.translateApiKeySet ? clear : null) ) };
+  return { el: h('div', {}, ...head('06', 'Translate', 'Perintah .tr / .translate; bahasa sumber terdeteksi otomatis. H56 menjadi layanan utama, URL di bawah dipakai sebagai cadangan.'), form(c, [
+    { key: 'translateEnabled', type: 'bool', label: 'Aktif' }, { key: 'translateDefault', type: 'select', label: 'Bahasa target default', options: Object.entries(LANG_NAMES) },
+    { key: 'translateUrl', type: 'text', label: 'URL layanan cadangan (https)', ph: 'https://api.mymemory.translated.net/get' },
+    { key: 'translateApiKey', type: 'password', label: 'API key cadangan', ph: c.translateApiKeySet ? 'tersimpan — kosongkan agar tidak berubah' : 'opsional', hint: 'Dipakai hanya oleh layanan cadangan; tidak pernah ditampilkan kembali maupun masuk ke backup' }], c.translateApiKeySet ? clear : null) ) };
 }
 function viewStickers() {
   const c = S.state?.config;
   if (!c) return { el: h('div') };
-  return { el: h('div', {}, ...head('07', 'Stickers', 'Perintah .s, .s full, .s silent, .ss (sound sticker eksperimental), .toimg. Memerlukan FFmpeg.'), form(c, [
+  const textFonts = ['Arial', 'Georgia', 'Courier New', 'Impact', 'Comic Sans MS'].map((font) => [font, font]);
+  return { el: h('div', {}, ...head('07', 'Stickers', 'Perintah .s, .s full, .s silent, .ss, .toimg, dan .brat <teks>. Memerlukan FFmpeg.'), form(c, [
     { key: 'stickerEnabled', type: 'bool', label: 'Stiker aktif' }, { key: 'stickerAudio', type: 'bool', label: 'Audio video terpisah', hint: '.s pada video juga kirim voice note' }, { key: 'stickerSound', type: 'bool', label: 'Sound sticker (.ss)', hint: 'Format tidak resmi' },
     { key: 'stickerMaxSeconds', type: 'number', label: 'Durasi maks (detik)', min: 1, max: 60 }, { key: 'stickerMaxInputMB', type: 'number', label: 'Media masuk maks (MB)', min: 1, max: 100 },
     { key: 'stickerMaxKB', type: 'number', label: 'Ukuran stiker maks (KB)', min: 50, max: 2048 }, { key: 'stickerFps', type: 'number', label: 'FPS animasi', min: 1, max: 30 }, { key: 'stickerQuality', type: 'number', label: 'Kualitas WebP', min: 10, max: 100 },
+    { key: 'stickerTextEnabled', type: 'bool', label: 'Stiker teks (.brat)', hint: 'Teksnya dikirim lewat command .brat <teks>' },
+    { key: 'stickerTextFont', type: 'select', label: 'Font stiker teks', options: textFonts, className: 'sticker-text-font' },
+    { key: 'stickerTextBackgroundColor', type: 'color', label: 'Warna latar stiker teks', className: 'sticker-text-bg' },
+    { key: 'stickerTextColor', type: 'color', label: 'Warna tulisan stiker teks', className: 'sticker-text-color' },
+    { key: 'stickerTextFontSize', type: 'number', label: 'Ukuran tulisan stiker teks', min: 18, max: 72, className: 'sticker-text-size' },
     { key: 'stickerPack', type: 'text', label: 'Nama pack' }, { key: 'stickerAuthor', type: 'text', label: 'Pembuat pack' }]) ) };
 }
 

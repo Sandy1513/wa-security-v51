@@ -3,6 +3,81 @@ import path from 'node:path';
 import { run, withTmp, hasAudio, duration, UserError } from './media.mjs';
 import { buildExif, injectExif } from './webp.mjs';
 
+const TEXT_FONT_FILES = {
+  Arial: {
+    win32: ['C:/Windows/Fonts/arialbd.ttf'],
+    darwin: ['/System/Library/Fonts/Supplemental/Arial Bold.ttf'],
+    linux: ['/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf', '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'],
+  },
+  Georgia: {
+    win32: ['C:/Windows/Fonts/georgiab.ttf'],
+    darwin: ['/System/Library/Fonts/Supplemental/Georgia Bold.ttf'],
+    linux: ['/usr/share/fonts/truetype/liberation2/LiberationSerif-Bold.ttf', '/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf'],
+  },
+  'Courier New': {
+    win32: ['C:/Windows/Fonts/courbd.ttf'],
+    darwin: ['/System/Library/Fonts/Supplemental/Courier New Bold.ttf'],
+    linux: ['/usr/share/fonts/truetype/liberation2/LiberationMono-Bold.ttf', '/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf'],
+  },
+  Impact: {
+    win32: ['C:/Windows/Fonts/impact.ttf'],
+    darwin: ['/System/Library/Fonts/Supplemental/Impact.ttf'],
+    linux: ['/usr/share/fonts/truetype/dejavu/DejaVuSansCondensed-Bold.ttf', '/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf'],
+  },
+  'Comic Sans MS': {
+    win32: ['C:/Windows/Fonts/comic.ttf'],
+    darwin: ['/System/Library/Fonts/Supplemental/Comic Sans MS.ttf'],
+    linux: ['/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', '/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf'],
+  },
+};
+
+function wrapText(text, maxChars) {
+  const lines = [];
+  for (const paragraph of text.split('\n')) {
+    const words = paragraph.trim().split(/\s+/).filter(Boolean);
+    if (!words.length) {
+      lines.push('');
+      continue;
+    }
+    let line = '';
+    for (const word of words) {
+      let part = '';
+      for (const char of Array.from(word)) {
+        if (part.length >= maxChars) {
+          if (line) lines.push(line);
+          lines.push(part);
+          line = '';
+          part = '';
+        }
+        part += char;
+      }
+      if (line && line.length + part.length + 1 > maxChars) {
+        lines.push(line);
+        line = part;
+      } else {
+        line += (line ? ' ' : '') + part;
+      }
+    }
+    if (line) lines.push(line);
+  }
+  return lines;
+}
+
+function escapeFilterValue(value) {
+  return String(value).replace(/\\/g, '\\\\').replace(/:/g, '\\:').replace(/'/g, "\\'").replace(/,/g, '\\,').replace(/\[/g, '\\[').replace(/\]/g, '\\]').replace(/;/g, '\\;');
+}
+
+async function findTextFont(font) {
+  const candidates = TEXT_FONT_FILES[font]?.[process.platform] || [];
+  for (const candidate of candidates) {
+    try {
+      await fs.access(candidate);
+      return candidate;
+    } catch {}
+  }
+  throw new UserError(`Font ${font} tidak tersedia di server. Pasang font tersebut atau pilih font lain di dashboard.`);
+}
+
 /**
  * Ubah gambar/video/GIF menjadi stiker WebP 512x512 + EXIF nama pack.
  * opts: { animated, mode: 'crop'|'full', seconds, fps, quality, maxKB, pack, author }
@@ -35,6 +110,56 @@ export async function makeSticker(input, opts = {}) {
     }
     if (best.length > maxKB * 1024) throw new UserError(`Hasil stiker ${Math.ceil(best.length / 1024)} KB, melewati batas ${maxKB} KB. Coba media lebih pendek/sederhana.`);
     return { webp: injectExif(best, buildExif({ pack, author })), animated };
+  });
+}
+
+/** Buat stiker teks statis dengan gaya yang dapat diatur di dashboard. */
+export async function makeTextSticker(text, {
+  font = 'Arial', backgroundColor = '#A8E05F', textColor = '#000000', fontSize = 48,
+  quality = 58, maxKB = 500, pack = 'WA Security', author = '',
+} = {}) {
+  const content = String(text || '').replace(/\0/g, '').replace(/\r\n?/g, '\n').trim();
+  if (!content) throw new UserError('Teks stiker tidak boleh kosong.');
+  if (content.length > 240) throw new UserError('Teks stiker maksimal 240 karakter.');
+  if (!TEXT_FONT_FILES[font]) throw new UserError('Font stiker tidak didukung.');
+  if (!/^#[0-9a-f]{6}$/i.test(backgroundColor) || !/^#[0-9a-f]{6}$/i.test(textColor)) throw new UserError('Warna stiker harus format hex #RRGGBB.');
+
+  const fontFile = await findTextFont(font);
+  let size = Math.max(18, Math.min(72, Number(fontSize) || 48));
+  let lines;
+  while (size >= 18) {
+    lines = wrapText(content, Math.max(8, Math.floor(420 / (size * 0.58))));
+    if (lines.length <= 8) break;
+    size -= 4;
+  }
+  if (lines.length > 8) throw new UserError('Teks terlalu panjang untuk dimuat di stiker.');
+
+  const target = Math.min(Number(maxKB) || 500, 100) * 1024;
+  return withTmp(async (dir) => {
+    const textFile = path.join(dir, 'text.txt');
+    const out = path.join(dir, 'text.webp');
+    await fs.writeFile(textFile, lines.join('\n'), 'utf8');
+    const draw = `drawtext=${[
+      `fontfile='${escapeFilterValue(fontFile)}'`,
+      `textfile='${escapeFilterValue(textFile)}'`,
+      'expansion=none',
+      `fontcolor=0x${textColor.slice(1)}`,
+      `fontsize=${size}`,
+      'line_spacing=8',
+      'x=(w-text_w)/2',
+      'y=(h-text_h)/2',
+    ].join(':')}`;
+    let best;
+    for (const q of [quality, quality - 15, quality - 30, quality - 42].map((x) => Math.max(8, Math.min(100, x)))) {
+      await run('ffmpeg', [
+        '-y', '-v', 'error', '-f', 'lavfi', '-i', `color=c=0x${backgroundColor.slice(1)}:s=512x512:r=1:d=1`,
+        '-vf', draw, '-frames:v', '1', '-c:v', 'libwebp', '-quality', String(q), '-compression_level', '6', '-preset', 'default', out,
+      ]);
+      best = await fs.readFile(out);
+      if (best.length <= target) break;
+    }
+    if (best.length > Number(maxKB) * 1024) throw new UserError(`Hasil stiker ${Math.ceil(best.length / 1024)} KB, melewati batas ${maxKB} KB.`);
+    return { webp: injectExif(best, buildExif({ pack, author })), animated: false };
   });
 }
 

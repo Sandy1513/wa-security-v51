@@ -16,6 +16,7 @@
   "dependencies": {
     "@whiskeysockets/baileys": "7.0.0-rc14",
     "express": "^4.21.2",
+    "h56-translator": "^1.2.4",
     "pino": "^9.6.0",
     "sql.js": "^1.13.0",
     "youtube-search-api": "^2.0.1"

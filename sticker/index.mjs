@@ -1,6 +1,6 @@
 import { downloadContentFromMessage } from '@whiskeysockets/baileys';
 import { UserError } from './media.mjs';
-import { makeSticker, extractAudio, makeSoundVideo, stickerToImage, bufferDuration } from './convert.mjs';
+import { makeSticker, makeTextSticker, extractAudio, makeSoundVideo, stickerToImage, bufferDuration } from './convert.mjs';
 import { sendSoundSticker } from './soundsticker.mjs';
 
 const MAX_INPUT = (c) => Math.max(1, Number(c.stickerMaxInputMB) || 16) * 1024 * 1024;
@@ -36,6 +36,7 @@ export function pickMedia(message) {
 
 // Bisa diganti saat pengujian.
 export const deps = {
+  makeTextSticker,
   async download(node, kind, c) {
     if ((Number(node.fileLength) || 0) > MAX_INPUT(c)) throw new UserError(`Media melebihi batas ${c.stickerMaxInputMB} MB.`);
     const chunks = [];
@@ -89,10 +90,10 @@ async function deleteOriginal(x, source, own) {
 
 // ------------------------------------------------------------------ perintah
 async function sticker(x) {
-  const { s, m, j, c, args, log } = x;
+  const { s, m, j, c, args, log, prefix = '.' } = x;
   const { own, quoted } = pickMedia(m.message);
   const src = [own, quoted].find((k) => k && VISUAL.has(k.kind));
-  if (!src) throw new UserError('Kirim gambar/video/GIF dengan caption .s, atau balas media dengan .s\nTambahkan "full" agar tidak dipotong, mis. .s full\nNama pack: .s Pack|Pembuat');
+  if (!src) throw new UserError(`Kirim gambar/video/GIF dengan caption ${prefix}s, atau balas media dengan ${prefix}s\nTambahkan "full" agar tidak dipotong, mis. ${prefix}s full\nNama pack: ${prefix}s Pack|Pembuat`);
   assertConvertible(src);
   const flags = new Set(args.map((a) => a.toLowerCase()));
   const [pack, author] = args.filter((a) => !['full', 'crop', 'silent'].includes(a.toLowerCase())).join(' ').split('|').map((v) => v.trim());
@@ -119,15 +120,34 @@ async function sticker(x) {
   log(`Stiker ${src.kind} dibuat di ${j}${audioSent ? ' + audio' : ''}`);
 }
 
+async function textSticker(x) {
+  const { s, m, j, c, args, log, prefix = '.' } = x;
+  if (!c.stickerTextEnabled) throw new UserError('Fitur stiker teks sedang dinonaktifkan di dashboard.');
+  const text = args.join(' ').trim();
+  if (!text) throw new UserError(`Gunakan ${prefix}brat <teks>, contoh: ${prefix}brat semangat terus!`);
+  const { webp } = await deps.makeTextSticker(text, {
+    font: c.stickerTextFont,
+    backgroundColor: c.stickerTextBackgroundColor,
+    textColor: c.stickerTextColor,
+    fontSize: c.stickerTextFontSize,
+    quality: c.stickerQuality,
+    maxKB: c.stickerMaxKB,
+    pack: c.stickerPack,
+    author: c.stickerAuthor,
+  });
+  await s.sendMessage(j, { sticker: webp }, { quoted: m });
+  log(`Stiker teks dibuat di ${j}`);
+}
+
 /** Sound sticker: stiker + audio dalam satu pesan (format native WhatsApp). */
 async function soundSticker(x) {
-  const { s, m, j, c, args, log } = x;
+  const { s, m, j, c, args, log, prefix = '.' } = x;
   if (c.stickerSound === false) throw new UserError('Fitur sound sticker sedang dinonaktifkan.');
   const flags = new Set(args.map((a) => a.toLowerCase()));
   const { own, quoted } = pickMedia(m.message);
   const visual = [own, quoted].find((k) => k && VISUAL.has(k.kind));
   const audioSrc = quoted?.kind === 'audio' ? quoted : null;
-  const help = 'Cara pakai:\n• Kirim video bersuara dengan caption .ss (maks 6 detik dipakai)\n• Atau kirim gambar/video dengan caption .ss sambil membalas audio/voice note (audio maks 10 detik)\n• .ss pair = stiker + voice note terpisah, .ss video = satu video bersuara';
+  const help = `Cara pakai:\n• Kirim video bersuara dengan caption ${prefix}ss (maks 6 detik dipakai)\n• Atau kirim gambar/video dengan caption ${prefix}ss sambil membalas audio/voice note (audio maks 10 detik)\n• ${prefix}ss pair = stiker + voice note terpisah, ${prefix}ss video = satu video bersuara`;
   if (!visual) throw new UserError(help);
   assertConvertible(visual);
   const isVideo = visual.kind === 'video';
@@ -163,16 +183,16 @@ async function soundSticker(x) {
 }
 
 async function toImage(x) {
-  const { s, m, j, c } = x;
+  const { s, m, j, c, prefix = '.' } = x;
   const { own, quoted } = pickMedia(m.message);
   const st = [own, quoted].find((k) => k?.kind === 'sticker');
-  if (!st) throw new UserError('Balas sebuah stiker dengan .toimg');
+  if (!st) throw new UserError(`Balas sebuah stiker dengan ${prefix}toimg`);
   assertConvertible(st);
   const image = await stickerToImage(await deps.download(st.node, 'sticker', c));
   await s.sendMessage(j, { image, mimetype: 'image/png', caption: 'Hasil konversi stiker' }, { quoted: m });
 }
 
-const COMMANDS = { sticker, soundsticker: soundSticker, toimg: toImage };
+const COMMANDS = { sticker, brat: textSticker, soundsticker: soundSticker, toimg: toImage };
 
 /**
  * Titik masuk dari bot.js.
@@ -189,7 +209,8 @@ export async function run(name, ctx) {
     cooldown.set(key, now);
   }
   try {
-    await COMMANDS[name]({ ...ctx, args: String(ctx.t).trim().split(/\s+/).slice(1).slice(0, 10) });
+    const args = String(ctx.t).trim().split(/\s+/).slice(1);
+    await COMMANDS[name]({ ...ctx, args: name === 'brat' ? args : args.slice(0, 10) });
   } catch (e) {
     if (e instanceof UserError) return reply('❌ ' + e.message);
     log(`Perintah ${name} gagal: ${e.message}`);

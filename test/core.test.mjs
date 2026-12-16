@@ -25,7 +25,13 @@ for (const bad of [{ nope: 1 }, { threshold: '5' }, { threshold: 0 }, { threshol
 assert.throws(() => validatePatch({ ['__proto__']: 1 }), /tidak dikenal/);
 assert.throws(() => validatePatch(JSON.parse('{"__proto__":{"x":1}}')), /tidak dikenal/);
 assert.deepEqual(validatePatch({ allowDomains: [' GitHub.com ', 'github.com', ''] }).allowDomains, ['github.com'], 'trim + lowercase + dedupe');
+assert.deepEqual(validatePatch({ prefix: '!!' }, GROUP_KEYS), { prefix: '!!' });
+assert.throws(() => validatePatch({ prefix: 'abc' }, GROUP_KEYS), /simbol tanpa spasi/);
+assert.deepEqual(validatePatch({ stickerTextFont: 'Georgia', stickerTextBackgroundColor: '#12aBcF', stickerTextFontSize: 64 }).stickerTextFontSize, 64);
+assert.throws(() => validatePatch({ stickerTextFont: 'Unknown Font' }), /pilihan tidak dikenal/);
+assert.throws(() => validatePatch({ stickerTextColor: 'red' }), /#RRGGBB/);
 assert.throws(() => validatePatch({ translateApiKey: 'x', threshold: 99 }), /angka/);
+assert.throws(() => bot.updateFeatures({ prefix: '!' }), /tidak dikenal/);
 assert.ok(FEATURE_KEYS.includes('badwords') && !GROUP_KEYS.includes('translateApiKey') && !GROUP_KEYS.includes('translateUrl'));
 ok('skema: tipe, batas, enum, https, daftar (dinormalkan), kunci berbahaya ditolak');
 
@@ -35,6 +41,8 @@ assert.throws(() => bot.updateGroup('120363@g.us', { translateUrl: 'https://x.te
 assert.throws(() => bot.updateGroup('bukan-jid', { antiLink: false }), /tidak valid/);
 assert.throws(() => bot.updateGroup('120363@g.us', { badwords: [{ a: 1 }] }), Error);
 assert.throws(() => bot.updateGroup('120363@g.us', { memberMenuCommands: ['warn'] }), /pilihan tidak dikenal/);
+assert.deepEqual(bot.updateGroup('120363555@g.us', { prefix: '!!' }).overrides, { prefix: '!!' });
+bot.resetGroup('120363555@g.us');
 assert.deepEqual(bot.updateGroup('120363@g.us', { antiLink: false }).overrides, { antiLink: false });
 bot.updateGroup('120363@g.us', { threshold: 5 });
 assert.deepEqual(T.db.groups['120363@g.us'], { antiLink: false, threshold: 5 }, 'hanya override yang disimpan');
@@ -93,6 +101,7 @@ T.windows.clear();
 T.clearMd();
 await T.handle(menuSock, msg(MEMBER, '.menu'));
 assert.match(menuSock.calls.at(-1).text, /WA SECURITY · MEMBER/);
+assert.match(menuSock.calls.at(-1).text, /\.brat <teks>/);
 assert.doesNotMatch(menuSock.calls.at(-1).text, /\.warn|\.kick|\.open|\.warnings/);
 await T.handle(menuSock, msg(ADMIN, '.menu'));
 assert.match(menuSock.calls.at(-1).text, /WA SECURITY · ADMIN/);
@@ -106,6 +115,32 @@ await T.handle(menuSock, msg(ADMIN, '.menu'));
 assert.doesNotMatch(menuSock.calls.at(-1).text, /\.warn/);
 bot.resetGroup(J);
 ok('menu member/admin: pilihan per grup, akses member ditegakkan, admin tetap penuh');
+
+bot.updateGroup(J, { prefix: '!' });
+const prefixSock = mkSock();
+T.setSock(prefixSock);
+T.clearMd();
+T.windows.clear();
+for (let i = 0; i < 5; i++) await T.handle(prefixSock, msg(MEMBER, `chat prefix ${i}`));
+await T.handle(prefixSock, msg(MEMBER, '!menu'));
+assert.match(prefixSock.calls.at(-1).text, /!menu/);
+assert.doesNotMatch(prefixSock.calls.at(-1).text, /\.menu/);
+await T.handle(prefixSock, msg(MEMBER, '!brat'));
+assert.match(prefixSock.calls.at(-1).text, /Gunakan !brat <teks>/, 'bantuan stiker mengikuti prefix grup');
+const customCalls = prefixSock.calls.length;
+T.windows.clear();
+await T.handle(prefixSock, msg(MEMBER, '.menu'));
+assert.equal(prefixSock.calls.length, customCalls, 'prefix lama tidak diproses dalam grup dengan override');
+bot.resetGroup(J);
+T.windows.clear();
+ok('prefix per grup: parser, menu, anti-flood, dan isolasi dari prefix lama');
+
+const bratSock = mkSock();
+T.setSock(bratSock);
+T.clearMd();
+await T.handle(bratSock, msg(ADMIN, '.brat semangat terus'));
+assert.ok(bratSock.calls.some((call) => call.sticker), 'command .brat menghasilkan stiker dari teks');
+ok('command .brat terhubung ke pemroses WhatsApp');
 
 let s1 = mkSock();
 assert.equal(await run(s1, MEMBER, 'lihat https://evil.example/x'), true);
@@ -173,20 +208,38 @@ ok('logout membatalkan reconnect terjadwal');
 // ---- translate: cache + retry + cooldown (review #13)
 const realFetch = globalThis.fetch;
 let fetches = 0;
-globalThis.fetch = async () => { fetches++; if (fetches === 1) return new Response('x', { status: 503 }); return Response.json({ responseData: { translatedText: 'halo dunia' }, responseStatus: 200 }); };
+let h56Calls = 0;
+T.setTranslator(async () => { h56Calls++; throw Error('H56 sedang tidak tersedia'); });
+globalThis.fetch = async (url) => {
+  fetches++;
+  assert.equal(new URL(url).searchParams.get('langpair'), 'autodetect|id', 'fallback meminta deteksi bahasa sumber');
+  if (fetches === 1) return new Response('x', { status: 503 });
+  return Response.json({ responseData: { translatedText: 'halo dunia' }, responseStatus: 200 });
+};
 const out = [];
 const ts = { sendMessage: async (j, c) => out.push(c.text) };
 const tm = (who) => ({ key: { remoteJid: J, participant: who, id: 't' }, message: {} });
 await T.translateCommand(ts, tm('a@s.whatsapp.net'), J, '.tr id hello world');
 assert.equal(fetches, 2, 'retry sekali setelah 503');
+assert.equal(h56Calls, 1, 'H56 dipakai sebagai layanan utama');
 assert.match(out.at(-1), /halo dunia/);
 await T.translateCommand(ts, tm('b@s.whatsapp.net'), J, '.tr id hello world');
 assert.equal(fetches, 2, 'hasil sama diambil dari cache');
 const before = out.length;
 await T.translateCommand(ts, tm('b@s.whatsapp.net'), J, '.tr id lain lagi');
 assert.equal(out.length, before, 'cooldown 3 detik per pengguna');
+T.setTranslator(async (text, lang) => ({ translatedText: 'hello there', sourceLang: 'id', targetLang: lang, serviceStatus: 'ok' }));
+const aliasSock = { ...ts, user: { id: 'bot@s.whatsapp.net' } };
+T.setSock(aliasSock);
+await T.handle(aliasSock, { key: { remoteJid: '6283330000001@s.whatsapp.net', id: 'translate-alias' }, message: { conversation: '.translate en halo' } });
+assert.match(out.at(-1), /hello there/, 'alias .translate memakai layanan H56');
+assert.equal(fetches, 2, 'fallback tidak dipakai bila H56 berhasil');
+let targetLangUsed;
+T.setTranslator(async (text, lang) => { targetLangUsed = lang; return { translatedText: 'default target', serviceStatus: 'ok' }; });
+await T.translateCommand(ts, tm('c@s.whatsapp.net'), J, '.tr halo');
+assert.equal(targetLangUsed, 'id', 'tanpa kode bahasa menggunakan target default');
 globalThis.fetch = realFetch;
-ok('translate: retry, cache, cooldown');
+ok('translate: H56, fallback autodetect, retry, cache, cooldown, alias');
 
 // ---- pencarian musik: hasil YouTube saja, tersedia di chat pribadi
 const musicSock = mkSock();

@@ -64,6 +64,7 @@ input[type=text], input[type=number], input[type=password], input[type=search], 
   width: 100%; background: var(--bg); border: 1px solid var(--line2); border-radius: 4px; padding: 8px 10px; min-width: 0;
 }
 textarea { color: var(--fg); font: inherit; resize: vertical; min-height: 150px; }
+input[type=color] { height: 40px; padding: 4px; cursor: pointer; }
 input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
 .row { display: flex; gap: 10px; align-items: center; }
 .row.wrap { flex-wrap: wrap; }

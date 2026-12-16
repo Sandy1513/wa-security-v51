@@ -28,9 +28,13 @@ Jangan hapus `data/session` saat update. Cadangkan seluruh folder `data` sebelum
 **Keamanan dashboard**: HTTP Basic + perbandingan waktu-konstan, batas percobaan gagal per IP, batas permintaan, cek Origin untuk request mutasi, CSP `default-src 'none'` tanpa skrip/gaya inline, semua teks dipasang sebagai teks. Dashboard HTTP biasa tidak terenkripsi: akses lewat HTTPS dari platform/reverse proxy (`TRUST_PROXY=1`).
 
 ## Perintah
-`.menu .ping .runtime .groupinfo .listadmin .warn .warnings .unwarn .kick .promote .demote .open .close .tagall .hidetag .lockdown .unlockdown .setrule .tr .ytsearch .music .s .s full .s silent .ss .toimg`
+`.menu .ping .runtime .groupinfo .listadmin .warn .warnings .unwarn .kick .promote .demote .open .close .tagall .hidetag .lockdown .unlockdown .setrule .tr .translate .ytsearch .music .s .s full .s silent .ss .toimg .brat`
 
 Command yang dikenali tidak dihitung sebagai spam chat biasa, tetapi anti-flood tetap membatasi enam command dari pengguna yang sama dalam delapan detik.
+
+### Translate
+
+Gunakan `.tr [kode_bahasa_target] teks` atau alias `.translate`; jika tidak ada teks, balas pesan dengan `.tr [kode_bahasa_target]`. Bahasa sumber dideteksi otomatis dan target tanpa kode memakai pilihan default di dashboard. Terjemahan menggunakan client `h56-translator` dari [HASYIM56/bot-translator](https://github.com/HASYIM56/bot-translator) sebagai layanan utama. Jika layanan utamanya gagal, bot mencoba URL cadangan yang diatur pada dashboard (default MyMemory dengan parameter autodetect). Jika keduanya gagal, bot membalas dengan pesan error.
 
 Setelah `.s` atau `.ss` berhasil membuat stiker dari foto/video, bot mencoba menghapus pesan media aslinya. Penghapusan di grup memerlukan bot sebagai admin; jika gagal, bot memberi tahu di chat. Mode `.ss video` tidak menghapus media karena hasilnya tetap video.
 
@@ -56,6 +60,14 @@ Gunakan `{{mention}}` untuk menandai anggota baru dan `{{group}}` untuk menyisip
 ### Menu member dan admin
 
 Perintah `.menu` otomatis menampilkan menu sesuai peran di grup. Di **Groups → Atur → Pilihan command menu**, pilih command yang ingin ditampilkan untuk member dan admin. Pilihan member juga membatasi akses command; pilihan admin hanya mengatur tampilan, admin tetap memiliki akses penuh. Secara default menu member tidak menampilkan command warning atau pengaturan grup.
+
+### Stiker teks
+
+Kirim `.brat <teks>` untuk membuat stiker teks statis, misalnya `.brat semangat terus!`. Di dashboard **Stickers**, Anda dapat mengaktifkan fitur serta mengatur font, ukuran tulisan, warna tulisan, dan warna latar; pengaturan gaya berlaku untuk semua stiker teks. Stiker teks menggunakan metadata pack yang sama dengan stiker biasa dan mendukung maksimal 240 karakter.
+
+### Prefix command per grup
+
+Di **Groups → Atur → Prefix command grup**, isi prefix 1–4 simbol tanpa spasi lalu simpan. Default-nya `.`; misalnya prefix `!` membuat command grup menjadi `!menu`, `!ping`, dan seterusnya. Prefix ini hanya berlaku di grup tersebut; chat pribadi tetap menggunakan `.`. Gunakan **Reset** pada grup untuk kembali ke prefix default.
 
 ## Batasan
 - `.ss` (sound sticker) memakai format WhatsApp yang belum resmi; bila gagal otomatis mengirim stiker + voice note. Uji dahulu di grup percobaan.

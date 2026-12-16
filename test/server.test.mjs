@@ -196,6 +196,10 @@ await until(() => $('.card-h .tag'));
 assert.match($('.card').textContent, /120363222@g\.us/);
 $$('.btn.sm').find((b) => b.textContent === 'Atur').click();
 await until(() => $('.intro-template'));
+$('.group-prefix').value = '!';
+$$('.btn').find((b) => b.textContent === 'Simpan prefix').click();
+await until(() => bot.__test.db.groups[G]?.prefix === '!');
+assert.equal($('.group-prefix').value, '!', 'prefix grup tetap tampil setelah disimpan');
 $('.intro-enabled').checked = true;
 $('.intro-template').value = 'Welcome {{mention}} to {{group}}!';
 $$('.btn').find((b) => b.textContent === 'Simpan intro card').click();
@@ -209,7 +213,23 @@ await until(() => bot.__test.db.groups[G]?.memberMenuCommands && !bot.__test.db.
 assert.ok(!bot.__test.db.groups[G].adminMenuCommands.includes('warn'), 'pilihan admin tersimpan');
 $$('.btn.sm').find((b) => b.textContent === 'Reset').click();
 await until(() => !bot.__test.db.groups[G]);
-ok('tampilan groups: override, intro card, pilihan menu member/admin, reset ke global');
+ok('tampilan groups: override, prefix per grup, intro card, pilihan menu member/admin, reset ke global');
+
+await tabs('stickers');
+await until(() => $('.sticker-text-font'));
+$('.sticker-text-font').value = 'Georgia';
+$('.sticker-text-bg').value = '#123456';
+$('.sticker-text-color').value = '#ABCDEF';
+$('.sticker-text-size').value = '60';
+$$('.fields .field').find((f) => f.textContent.includes('Stiker teks (.brat)')).querySelector('input').checked = false;
+$$('.btn.solid').find((b) => b.textContent === 'Simpan').click();
+await until(() => bot.snapshot().config.stickerTextFont === 'Georgia');
+assert.equal(bot.snapshot().config.stickerTextEnabled, false);
+assert.equal(bot.snapshot().config.stickerTextBackgroundColor, '#123456');
+assert.equal(bot.snapshot().config.stickerTextColor, '#abcdef');
+assert.equal(bot.snapshot().config.stickerTextFontSize, 60);
+bot.updateFeatures({ stickerTextEnabled: true, stickerTextFont: 'Arial', stickerTextBackgroundColor: '#A8E05F', stickerTextColor: '#000000', stickerTextFontSize: 48 });
+ok('dashboard stickers: menyimpan toggle, font, warna, dan ukuran stiker teks');
 
 // ---- batas login gagal (terakhir)
 let last;

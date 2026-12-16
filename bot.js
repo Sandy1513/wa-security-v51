@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const pino = require('pino');
 const youtubeSearch = require('youtube-search-api');
+const { translate: h56Translate } = require('h56-translator');
 const { DEFAULTS, SCHEMA, GROUP_KEYS, FEATURE_KEYS, LANGS, validatePatch } = require('./lib/schema');
 const { createConsole } = require('./lib/console');
 
@@ -178,7 +179,7 @@ async function guard(s, m, j, t) {
   const u = m.key.participant || '';
   const id = j + '|' + jidUser(u);
   const now = Date.now();
-  const commandName = t.startsWith('.') ? t.slice(1).trim().split(/\s+/, 1)[0] : '';
+  const commandName = t.startsWith(c.prefix) ? t.slice(c.prefix.length).trim().split(/\s+/, 1)[0] : '';
   const isCommand = COMMANDS.has(commandName);
   if (!c.enabled || !u || (await isAdmin(j, [u, m.key.participantAlt]).catch(() => false)) || db.whitelist.includes(jidUser(u))) return false;
   if (db.blacklist.includes(jidUser(u))) {
@@ -193,10 +194,11 @@ async function guard(s, m, j, t) {
   const count = (type) => arr.filter((x) => x.media === type).length;
   const links = t.match(/https?:\/\/\S+|www\.\S+/gi) || [];
   const allowed = links.length > 0 && links.every((l) => domainAllowed(l, c.allowDomains || []));
+  const isTtCommand = t.startsWith(c.prefix) && /^tt(asli)?\s/i.test(t.slice(c.prefix.length));
   let why = null;
   if (c.lockdown) why = 'Lockdown';
   else if (c.antiInvite && /chat\.whatsapp\.com\//i.test(t)) why = 'Invite link';
-  else if (c.antiLink && links.length && !allowed && !/^\.tt(asli)?\s/i.test(t)) why = 'Link';
+  else if (c.antiLink && links.length && !allowed && !isTtCommand) why = 'Link';
   else if (c.antiTagAll && (mm.extendedTextMessage?.contextInfo?.mentionedJid || []).length >= Math.max(5, Math.floor(((await metadata(j).catch(() => null))?.participants.length || 0) * 0.5))) why = 'Tag all';
   else if (c.antiFlood && arr.filter((x) => !!x.command === isCommand && now - x.t < 8000).length >= 6) why = 'Flood';
   else if (c.antiSpam && !isCommand && t && arr.filter((x) => !x.command && x.text === t).length >= 3) why = 'Spam';
@@ -224,9 +226,10 @@ async function runSticker(name, s, m, j, t, u, group) {
   stickerMod = stickerMod || import('./sticker/index.mjs');
   const mod = await stickerMod;
   const priv = group ? await isAdmin(j, [u, m.key.participantAlt]).catch(() => false) : true;
+  const c = cfg(j);
   const t0 = Date.now();
   try {
-    return await mod.run(name, { s, m, j, t, c: cfg(j), log: (x) => log(x, 'stk', /gagal|tidak/i.test(x) ? 'error' : 'info'), priv, sender: jidUser(u) });
+    return await mod.run(name, { s, m, j, t, c, prefix: group ? c.prefix : DEFAULTS.prefix, log: (x) => log(x, 'stk', /gagal|tidak/i.test(x) ? 'error' : 'info'), priv, sender: jidUser(u) });
   } finally {
     trace('stk', `.${name} selesai ${Date.now() - t0} ms`);
   }
@@ -235,6 +238,7 @@ async function runSticker(name, s, m, j, t, u, group) {
 // ------------------------------------------------------------------ translate (cache + retry)
 const trCache = new Map();
 const trCool = new Map();
+let translateWithH56 = h56Translate;
 async function fetchJsonRetry(url, tries = 2) {
   let err;
   for (let i = 0; i < tries; i++) {
@@ -253,19 +257,60 @@ async function fetchJsonRetry(url, tries = 2) {
   }
   throw err;
 }
+async function translateText(query, lang, c) {
+  let primaryError;
+  let timer;
+  try {
+    const result = await Promise.race([
+      translateWithH56(query, lang),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(Error('timeout')), 12000); }),
+    ]);
+    if (result?.serviceStatus === 'error') throw Error(result.error?.message || 'API menolak permintaan.');
+    const text = typeof result?.translatedText === 'string' ? result.translatedText.trim() : '';
+    if (!text) throw Error('Hasil terjemahan kosong.');
+    return text;
+  } catch (e) {
+    primaryError = e;
+    trace('tr', 'H56 translate gagal; memakai layanan cadangan: ' + e.message, 'warn');
+  } finally {
+    clearTimeout(timer);
+  }
+
+  let url;
+  try {
+    url = new URL(c.translateUrl || DEFAULTS.translateUrl);
+  } catch {
+    throw Error('URL layanan translate cadangan tidak valid.');
+  }
+  url.searchParams.set('q', query);
+  url.searchParams.set('langpair', 'autodetect|' + lang);
+  if (c.translateApiKey) url.searchParams.set('key', c.translateApiKey);
+  try {
+    const data = await fetchJsonRetry(url);
+    if (data.responseStatus && Number(data.responseStatus) >= 400) throw Error(data.responseDetails || 'Permintaan ditolak.');
+    const text = data.responseData?.translatedText || data.translatedText || data.translation;
+    if (!text || typeof text !== 'string') throw Error('Hasil terjemahan kosong.');
+    return text;
+  } catch (e) {
+    throw Error(`Layanan translate utama gagal (${primaryError.message}); cadangan gagal (${e.message}).`);
+  }
+}
 async function translateCommand(s, m, j, t) {
   const c = cfg(j);
+  const prefix = c.prefix || DEFAULTS.prefix;
   const say = (text) => s.sendMessage(j, { text }, { quoted: m });
   if (!c.translateEnabled) return say('Fitur translate sedang dinonaktifkan.');
   const parts = t.trim().split(/\s+/);
-  const lang = (parts[1] || c.translateDefault || 'id').toLowerCase();
-  if (!LANGS.includes(lang)) return say('Bahasa belum didukung. Contoh: .tr id hello atau .tr en halo');
-  let query = parts.slice(2).join(' ');
+  const target = parts[1]?.toLowerCase();
+  const hasTarget = !!target && /^[a-z]{2}$/.test(target);
+  if (hasTarget && !LANGS.includes(target)) return say(`Bahasa belum didukung. Contoh: ${prefix}tr id hello atau ${prefix}tr hello (bahasa default)`);
+  const lang = hasTarget ? target : c.translateDefault || 'id';
+  let query = parts.slice(hasTarget ? 2 : 1).join(' ');
   if (!query) {
     const q = quotedMessage(m.message);
     query = q?.conversation || q?.extendedTextMessage?.text || q?.imageMessage?.caption || q?.videoMessage?.caption || '';
   }
-  if (!query) return say('Gunakan .tr id teks, atau balas pesan lalu ketik .tr id');
+  if (!query) return say(`Gunakan ${prefix}tr id teks, ${prefix}tr teks untuk bahasa default, atau balas pesan lalu ketik ${prefix}tr`);
   if (query.length > 4500) return say('Teks terlalu panjang (maksimum 4.500 karakter).');
   const who = j + '|' + jidUser(m.key.participant || j);
   if (Date.now() - (trCool.get(who) || 0) < 3000) return;
@@ -275,18 +320,7 @@ async function translateCommand(s, m, j, t) {
   const hit = trCache.get(key);
   let translated = hit && Date.now() - hit.t < 600000 ? hit.v : null;
   if (!translated) {
-    let url;
-    try {
-      url = new URL(c.translateUrl || DEFAULTS.translateUrl);
-    } catch {
-      return say('URL layanan translate tidak valid.');
-    }
-    url.searchParams.set('q', query);
-    url.searchParams.set('langpair', 'aut|' + lang);
-    if (c.translateApiKey) url.searchParams.set('key', c.translateApiKey);
-    const data = await fetchJsonRetry(url);
-    translated = data.responseData?.translatedText || data.translatedText || data.translation;
-    if (!translated || (data.responseStatus && Number(data.responseStatus) >= 400)) throw Error(data.responseDetails || 'Hasil terjemahan kosong.');
+    translated = await translateText(query, lang, c);
     trCache.set(key, { t: Date.now(), v: translated });
     if (trCache.size > 200) trCache.delete(trCache.keys().next().value);
   }
@@ -300,9 +334,10 @@ function cleanMusicText(value, maxLength) {
   return String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLength);
 }
 async function musicCommand(s, m, j, t) {
+  const prefix = cfg(j).prefix || DEFAULTS.prefix;
   const say = (text) => s.sendMessage(j, { text }, { quoted: m });
   const query = t.trim().split(/\s+/).slice(1).join(' ');
-  if (!query) return say('Gunakan: .ytsearch kata kunci (alias: .music). Hasil berisi tautan YouTube; bot tidak mengunduh audio.');
+  if (!query) return say(`Gunakan: ${prefix}ytsearch kata kunci (alias: ${prefix}music). Hasil berisi tautan YouTube; bot tidak mengunduh audio.`);
   if (query.length > 100) return say('Kata kunci terlalu panjang (maksimum 100 karakter).');
   const who = j + '|' + jidUser(m.key.participant || j);
   if (Date.now() - (musicCool.get(who) || 0) < 3000) return;
@@ -326,19 +361,19 @@ async function musicCommand(s, m, j, t) {
 // ------------------------------------------------------------------ perintah
 const MENU_USAGE = {
   ping: '.ping', runtime: '.runtime', groupinfo: '.groupinfo', listadmin: '.listadmin',
-  tr: '.tr id teks', ytsearch: '.ytsearch kata kunci', s: '.s (foto/video)', ss: '.ss (sound sticker)', toimg: '.toimg (balas stiker)',
+  tr: '.tr id teks', ytsearch: '.ytsearch kata kunci', s: '.s (foto/video)', ss: '.ss (sound sticker)', toimg: '.toimg (balas stiker)', brat: '.brat <teks>',
   warn: '.warn @user', warnings: '.warnings @user', unwarn: '.unwarn @user', kick: '.kick @user',
   promote: '.promote @user', demote: '.demote @user', open: '.open', close: '.close',
   tagall: '.tagall', hidetag: '.hidetag', lockdown: '.lockdown', unlockdown: '.unlockdown', setrule: '.setrule antiLink on/off',
 };
-function menuText(commands, role) {
-  const lines = commands.filter((cmd) => MENU_USAGE[cmd]).map((cmd) => `┃  ${MENU_USAGE[cmd]}`);
-  return `╭━━━〔 🛡️ WA SECURITY · ${role.toUpperCase()} 〕━━━╮\n┃  .menu\n${lines.length ? lines.join('\n') : '┃  Belum ada command dipilih di dashboard.'}\n╰━━━━━━━━━━━━━━━━━━━━━━╯`;
+function menuText(commands, role, prefix) {
+  const lines = commands.filter((cmd) => MENU_USAGE[cmd]).map((cmd) => `┃  ${prefix}${MENU_USAGE[cmd].slice(1)}`);
+  return `╭━━━〔 🛡️ WA SECURITY · ${role.toUpperCase()} 〕━━━╮\n┃  ${prefix}menu\n${lines.length ? lines.join('\n') : '┃  Belum ada command dipilih di dashboard.'}\n╰━━━━━━━━━━━━━━━━━━━━━━╯`;
 }
 const ADMIN_CMDS = ['warn', 'unwarn', 'warnings', 'kick', 'promote', 'demote', 'open', 'close', 'tagall', 'hidetag', 'lockdown', 'unlockdown', 'setrule'];
-const PRIVATE_OK = ['ping', 'menu', 'tr', 'ytsearch', 'music', 's', 'sticker', 'stiker', 'ss', 'stickersound', 'soundsticker', 'toimg'];
+const PRIVATE_OK = ['ping', 'menu', 'tr', 'translate', 'ytsearch', 'music', 's', 'sticker', 'stiker', 'ss', 'stickersound', 'soundsticker', 'toimg', 'brat'];
 const COMMANDS = new Set([...ADMIN_CMDS, ...PRIVATE_OK, 'runtime', 'groupinfo', 'listadmin']);
-const COMMAND_ALIASES = { music: 'ytsearch', sticker: 's', stiker: 's', stickersound: 'ss', soundsticker: 'ss' };
+const COMMAND_ALIASES = { translate: 'tr', music: 'ytsearch', sticker: 's', stiker: 's', stickersound: 'ss', soundsticker: 'ss' };
 
 async function handle(s, m) {
   const j = m.key.remoteJid;
@@ -346,20 +381,21 @@ async function handle(s, m) {
   if (!s?.user || s !== sock) return; // koneksi sedang putus/berganti
   const t = String(textOf(m)).trim();
   const group = j.endsWith('@g.us');
+  const prefix = group ? cfg(j).prefix : DEFAULTS.prefix;
   const who = jidUser(m.key.participant || j);
   const kind = Object.keys(unwrap(m.message)).find((k) => k !== 'messageContextInfo') || '?';
   trace('msg', `${gname(j)} ‹${who}› ${kind.replace('Message', '')}${t ? (db.features.consoleShowText ? ': ' + t.slice(0, 160) : ` (${t.length} huruf)`) : ''}`);
   if (group && (await guard(s, m, j, t))) return;
-  if (!t.startsWith('.')) return;
-  const [cmd, ...args] = t.slice(1).split(/\s+/);
+  if (!t.startsWith(prefix)) return;
+  const [cmd, ...args] = t.slice(prefix.length).split(/\s+/);
   const canonicalCmd = COMMAND_ALIASES[cmd] || cmd;
   const u = m.key.participant || j;
   if (!group && !PRIVATE_OK.includes(cmd)) return;
-  trace('cmd', `.${cmd} oleh ${who} di ${gname(j)}`);
+  trace('cmd', `${prefix}${cmd} oleh ${who} di ${gname(j)}`);
   const reply = (x, extra = {}) => s.sendMessage(j, { text: x, ...extra }, { quoted: m });
   const senderIds = [u, m.key.participantAlt];
   const groupAdmin = group ? await isAdmin(j, senderIds).catch(() => false) : false;
-  if (group && canonicalCmd !== 'menu' && !groupAdmin && !cfg(j).memberMenuCommands.includes(canonicalCmd)) return reply('Perintah ini tidak tersedia untuk member di grup ini. Ketik .menu untuk melihat pilihan.');
+  if (group && canonicalCmd !== 'menu' && !groupAdmin && !cfg(j).memberMenuCommands.includes(canonicalCmd)) return reply(`Perintah ini tidak tersedia untuk member di grup ini. Ketik ${prefix}menu untuk melihat pilihan.`);
   if (group && ADMIN_CMDS.includes(canonicalCmd) && !groupAdmin) return reply('Perintah ini hanya untuk admin grup.');
   if (group && ['kick', 'promote', 'demote'].includes(cmd) && !(await isAdmin(j, botIds(s)).catch(() => false))) return reply('Bot harus menjadi admin grup.');
   const ci = m.message?.extendedTextMessage?.contextInfo;
@@ -370,10 +406,10 @@ async function handle(s, m) {
     case 'menu': {
       const selected = groupAdmin ? cfg(j).adminMenuCommands : cfg(j).memberMenuCommands;
       const visible = group ? selected : selected.filter((name) => PRIVATE_OK.includes(name));
-      return reply(menuText(visible, groupAdmin ? 'admin' : 'member'));
+      return reply(menuText(visible, groupAdmin ? 'admin' : 'member', prefix));
     }
     case 'ping': return reply('Pong! ' + Date.now());
-    case 'tr':
+    case 'tr': case 'translate':
       try { return await translateCommand(s, m, j, t); } catch (e) {
         log('Translate gagal: ' + e.message, 'tr', 'error');
         return reply('Translate gagal: ' + e.message);
@@ -386,6 +422,7 @@ async function handle(s, m) {
     case 's': case 'sticker': case 'stiker': return runSticker('sticker', s, m, j, t, u, group);
     case 'ss': case 'stickersound': case 'soundsticker': return runSticker('soundsticker', s, m, j, t, u, group);
     case 'toimg': return runSticker('toimg', s, m, j, t, u, group);
+    case 'brat': return runSticker('brat', s, m, j, t, u, group);
     case 'runtime': return reply('Uptime: ' + Math.floor((Date.now() - state.uptime) / 1000) + ' detik');
     case 'groupinfo': { const md = await metadata(j); return reply(`Nama: ${md.subject}\nAnggota: ${md.participants.length}`); }
     case 'listadmin': { const md = await metadata(j); return reply('Admin:\n' + md.participants.filter((p) => p.admin).map((p) => '• ' + jidUser(p.id)).join('\n')); }
@@ -421,7 +458,7 @@ async function handle(s, m) {
     case 'setrule': {
       const [key, val] = args;
       if (!GROUP_KEYS.includes(key) || typeof DEFAULTS[key] !== 'boolean') return reply('Nama rule tidak dikenal.');
-      if (val !== 'on' && val !== 'off') return reply('Gunakan: .setrule ' + key + ' on|off');
+      if (val !== 'on' && val !== 'off') return reply(`Gunakan: ${prefix}setrule ${key} on|off`);
       db.groups[j] = { ...(db.groups[j] || {}), [key]: val === 'on' };
       save();
       return reply(`${key}: ${val === 'on' ? 'ON' : 'OFF'}`);
@@ -565,6 +602,7 @@ module.exports = {
   state, GROUP_KEYS, SCHEMA,
   __test: {
     handle, guard, cfg, windows, translateCommand, trCache, musicCool, onGroupParticipantsUpdate,
+    setTranslator: (fn) => { translateWithH56 = fn; },
     setMusicSearch: (fn) => { musicSearch = fn; },
     get db() { return db; },
     setSock: (x) => { sock = x; },
